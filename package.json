@@ -4,8 +4,22 @@
   "description": "A tiny, efficient fuzzy matcher that doesn't suck",
   "main": "./dist/uFuzzy.cjs",
   "module": "./dist/uFuzzy.mjs",
-  "types": "./dist/uFuzzy.d.ts",
+  "types": "./dist/uFuzzy.d.cts",
   "type": "module",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/uFuzzy.d.mts",
+        "default": "./dist/uFuzzy.mjs"
+      },
+      "require": {
+        "types": "./dist/uFuzzy.d.cts",
+        "default": "./dist/uFuzzy.cjs"
+      }
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "build": "rollup -c",
     "test": "echo \"Error: no test specified\" && exit 1"

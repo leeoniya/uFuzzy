@@ -53,7 +53,7 @@ declare class uFuzzy {
 	): TAccum;
 }
 
-export default uFuzzy;
+export = uFuzzy;
 
 declare namespace uFuzzy {
 	/** needle's terms */
