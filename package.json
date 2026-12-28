@@ -7,7 +7,7 @@
   "types": "./dist/uFuzzy.d.ts",
   "type": "module",
   "scripts": {
-    "build": "rollup -c",
+    "build": "rolldown -c",
     "test": "node --test"
   },
   "repository": {
@@ -39,7 +39,6 @@
   },
   "homepage": "https://github.com/leeoniya/uFuzzy#readme",
   "devDependencies": {
-    "@rollup/plugin-terser": "^1.1.0",
-    "rollup": "^5.2.1"
+    "rolldown": "^1.6.0"
   }
 }
