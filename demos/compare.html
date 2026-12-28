@@ -460,6 +460,7 @@
 						};
 
 						const ufSearch = e => {
+							prefixCache.length = 0;
 							tmpOnlyLib = 'uFuzzy';
 							document.getElementById("search").dispatchEvent(new Event('input', {bubbles: true, cancelable: true}));
 							tmpOnlyLib = null;
@@ -584,7 +585,7 @@
 								u.filter(haystack, needle, prefixCache[li].idxs)
 							);
 
-							if (idxs.length <= 1e4 && (li == null || needle != prefixCache[li].needle)) {
+							if (idxs?.length <= 1e4 && (li == null || needle != prefixCache[li].needle)) {
 								prefixCache.push({
 									needle,
 									idxs,
@@ -602,7 +603,9 @@
 
 						return {
 							search: needle => {
-								let preFiltered = usePrefixCache ? filter(haystack, needle) : null;
+								// Only reuse prefixes when extending a query cannot add matches.
+								let cacheable = usePrefixCache && !oooPermute && !opts.intraMode && opts.interRgt != 2 && !/["-]/.test(needle);
+								let preFiltered = cacheable ? filter(haystack, needle) : null;
 
 								let [idxs, info, order] = u.search(haystack, needle, oooPermute, infoThresh, preFiltered);
 

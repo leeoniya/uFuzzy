@@ -9,10 +9,11 @@ declare class uFuzzy {
 		outOfOrder?: number,
 		/** default = 1e3 */
 		infoThresh?: number,
+		/** Indices that already match the positive terms. An empty array means no candidates. */
 		preFiltered?: uFuzzy.HaystackIdxs | null
 	): uFuzzy.SearchResult;
 
-	/** initial haystack filter, can accept idxs from previous prefix/typeahead match as optimization */
+	/** Filters only the supplied indices if present. SingleError and strict suffixes can add matches as the needle grows. */
 	filter(
 		haystack: string[],
 		needle: string,

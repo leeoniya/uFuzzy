@@ -8,7 +8,8 @@
   "type": "module",
   "scripts": {
     "build": "rolldown -c",
-    "test": "node --test"
+    "test": "node ./scripts/run-tests.mjs",
+    "test:dist": "node ./scripts/check-dist.mjs"
   },
   "repository": {
     "type": "git",
@@ -39,6 +40,16 @@
   },
   "homepage": "https://github.com/leeoniya/uFuzzy#readme",
   "devDependencies": {
+    "@jridgewell/gen-mapping": "^0.3.13",
+    "@jridgewell/remapping": "^2.3.5",
+    "astring": "^1.9.0",
+    "istanbul-lib-coverage": "^3.2.2",
+    "istanbul-lib-report": "^3.0.1",
+    "istanbul-smart-text-reporter": "^1.1.5",
+    "meriyah": "^7.4.7",
     "rolldown": "^1.6.0"
+  },
+  "nyc": {
+    "include": ["src/**/*.mjs"]
   }
 }

@@ -13,8 +13,8 @@ var uFuzzy = (function() {
 	const inf = 1e400;
 	const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const PUNCT_RE = /\p{P}/gu;
-	const LATIN_UPPER = "A-Z";
-	const LATIN_LOWER = "a-z";
+	const LATIN_UPPER = /A-Z/g;
+	const LATIN_LOWER = /a-z/g;
 	const COLLATE_ARGS = ["en", {
 		numeric: true,
 		sensitivity: "base"
@@ -49,7 +49,6 @@ var uFuzzy = (function() {
 		}
 	};
 	const lazyRepeat = (chars, limit) => limit == 0 ? "" : limit == 1 ? chars + "??" : limit == inf ? chars + "*?" : chars + `{0,${limit}}?`;
-	const mode2Tpl = "(?:\\b|_)";
 	function uFuzzy(opts) {
 		opts = Object.assign({}, OPTS, opts);
 		let { unicode, interLft, interRgt, intraMode, intraSlice, intraIns, intraSub, intraTrn, intraDel, intraContr, intraSplit: _intraSplit, interSplit: _interSplit, intraBound: _intraBound, interBound: _interBound, intraChars, toUpper, toLower, compare } = opts;
@@ -72,7 +71,7 @@ var uFuzzy = (function() {
 		let uFlag = unicode ? "u" : "";
 		const quotedAny = "\".+?\"";
 		const EXACTS_RE = new RegExp(`(${quotedAny})`, uFlag);
-		const NEGS_RE = new RegExp(`(?:\\s+|^)-(?:${intraChars}+|${quotedAny})`, "gi" + uFlag);
+		const NEGS_RE = new RegExp(`${quotedAny}|(?:\\s+|^)-(?:${quotedAny}|${intraChars}+)`, "gi" + uFlag);
 		let { intraRules } = opts;
 		if (intraRules == null) intraRules = (p) => {
 			let _intraSlice = OPTS.intraSlice, _intraIns = 0, _intraSub = 0, _intraTrn = 0, _intraDel = 0;
@@ -101,30 +100,53 @@ var uFuzzy = (function() {
 		let interSplit = new RegExp(_interSplit, "g" + uFlag);
 		let trimRe = new RegExp("^" + _interSplit + "|" + _interSplit + "$", "g" + uFlag);
 		let contrsRe = new RegExp(intraContr, "gi" + uFlag);
-		const split = (needle, keepCase = false) => {
+		const split = (needle, keepCase = false, cased) => {
 			let parts = needle.split(EXACTS_RE);
 			let terms = [];
 			for (let i = 0; i < parts.length; i++) {
 				let part = parts[i];
 				if (i % 2) {
 					terms.push(part);
+					cased?.push(part);
 					continue;
 				}
 				part = part.replace(trimRe, "");
 				if (!part) continue;
+				let orig = part;
 				if (!keepCase) part = toLower(part);
+				let folded = part;
+				let from = 0;
+				let offsets;
+				if (cased && orig.length != folded.length) {
+					offsets = [0];
+					for (let i = 0, j = 0; i < orig.length; i++) offsets[j += toLower(orig[i]).length] = i + 1;
+				}
 				if (withIntraSplit && intraSplit.test(part)) part = part.replace(intraSplit, (m) => m[0] + " " + m[1]);
-				for (let term of part.split(interSplit)) if (term != "") terms.push(term);
+				for (let term of part.split(interSplit)) {
+					if (term == "") continue;
+					terms.push(term);
+					if (cased) {
+						let idx = folded.indexOf(term, from);
+						from = idx + term.length;
+						let start = offsets ? offsets[idx] : idx;
+						let end = offsets ? offsets[from] : from;
+						cased.push(start >= 0 && end != null ? orig.slice(start, end) : term);
+					}
+				}
 			}
 			return terms;
 		};
 		const NUM_OR_ALPHA_RE = /[^\d]+|\d+/g;
-		const prepQuery = (needle, capt = 0, interOR = false) => {
-			let parts = split(needle);
-			if (parts.length == 0) return [];
+		const word = `[${alpha ?? "a-z"}\\d]`;
+		const prefix = interLft ? `(?<!${word})` : "";
+		const suffix = interRgt ? `(?!${word})` : "";
+		const loose = interLft == 1 || interRgt == 1;
+		const gapTpl = lazyRepeat(opts.interChars, opts.interIns);
+		let gapRe;
+		const prepTerms = (parts, captureChars = false) => {
 			let contrs = Array(parts.length).fill("");
-			parts = parts.map((p, pi) => p.replace(contrsRe, (m) => {
-				contrs[pi] = m;
+			parts = parts.map((p, pi) => p[0] === "\"" ? p : p.replace(contrsRe, (m) => {
+				contrs[pi] = escapeRegExp(m);
 				return "";
 			}));
 			let reTpl;
@@ -134,23 +156,26 @@ var uFuzzy = (function() {
 				for (let m of p.matchAll(NUM_OR_ALPHA_RE)) {
 					let p = m[0];
 					let { intraSlice, intraIns, intraSub, intraTrn, intraDel } = intraRules(p);
-					if (intraIns + intraSub + intraTrn + intraDel == 0) reTpl += p + contrs[pi];
+					let literal = escapeRegExp(p);
+					if (intraIns + intraSub + intraTrn + intraDel == 0) reTpl += literal + contrs[pi];
 					else {
 						let [lftIdx, rgtIdx] = intraSlice;
-						let lftChar = p.slice(0, lftIdx);
-						let rgtChar = p.slice(rgtIdx);
+						let lftChar = escapeRegExp(p.slice(0, lftIdx));
+						let rgtChar = escapeRegExp(p.slice(rgtIdx));
 						let chars = p.slice(lftIdx, rgtIdx);
+						if (literal != p) chars = chars.split("").map(escapeRegExp);
+						let slice = (i, j) => literal == p ? chars.slice(i, j) : chars.slice(i, j).join("");
 						if (intraIns == 1 && lftChar.length == 1 && lftChar != chars[0]) lftChar += "(?!" + lftChar + ")";
 						let numChars = chars.length;
-						let variants = [p];
-						if (intraSub) for (let i = 0; i < numChars; i++) variants.push(lftChar + chars.slice(0, i) + intraChars + chars.slice(i + 1) + rgtChar);
+						let variants = [literal];
+						if (intraSub) for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i) + intraChars + slice(i + 1) + rgtChar);
 						if (intraTrn) {
-							for (let i = 0; i < numChars - 1; i++) if (chars[i] != chars[i + 1]) variants.push(lftChar + chars.slice(0, i) + chars[i + 1] + chars[i] + chars.slice(i + 2) + rgtChar);
+							for (let i = 0; i < numChars - 1; i++) if (chars[i] != chars[i + 1]) variants.push(lftChar + slice(0, i) + chars[i + 1] + chars[i] + slice(i + 2) + rgtChar);
 						}
-						if (intraDel) for (let i = 0; i < numChars; i++) variants.push(lftChar + chars.slice(0, i + 1) + "?" + chars.slice(i + 1) + rgtChar);
+						if (intraDel) for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i + 1) + "?" + slice(i + 1) + rgtChar);
 						if (intraIns) {
 							let intraInsTpl = lazyRepeat(intraChars, 1);
-							for (let i = 0; i < numChars; i++) variants.push(lftChar + chars.slice(0, i) + intraInsTpl + chars.slice(i) + rgtChar);
+							for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i) + intraInsTpl + slice(i) + rgtChar);
 						}
 						reTpl += "(?:" + variants.join("|") + ")" + contrs[pi];
 					}
@@ -159,16 +184,22 @@ var uFuzzy = (function() {
 			});
 			else {
 				let intraInsTpl = lazyRepeat(intraChars, intraIns);
-				if (capt == 2 && intraIns > 0) intraInsTpl = ")(" + intraInsTpl + ")(";
-				reTpl = parts.map((p, pi) => p[0] === "\"" ? escapeRegExp(p.slice(1, -1)) : p.split("").map((c, i, chars) => {
-					if (intraIns == 1 && i == 0 && chars.length > 1 && c != chars[i + 1]) c += "(?!" + c + ")";
-					return c;
-				}).join(intraInsTpl) + contrs[pi]);
+				if (captureChars) intraInsTpl = ")(" + intraInsTpl + ")(";
+				reTpl = parts.map((p, pi) => {
+					if (p[0] === "\"") return escapeRegExp(p.slice(1, -1));
+					if (intraIns == 0) return escapeRegExp(p) + contrs[pi];
+					let chars = p.split("").map(escapeRegExp);
+					if (intraIns == 1 && chars.length > 1 && chars[0] != chars[1]) chars[0] += "(?!" + chars[0] + ")";
+					return chars.join(intraInsTpl) + contrs[pi];
+				});
 			}
-			let preTpl = interLft == 2 ? mode2Tpl : "";
-			let sufTpl = interRgt == 2 ? mode2Tpl : "";
-			let interCharsTpl = sufTpl + lazyRepeat(opts.interChars, opts.interIns) + preTpl;
-			if (capt > 0) {
+			return reTpl;
+		};
+		const prepQuery = (reTpl, capt = false, strict = false, interOR = false) => {
+			let preTpl = strict || interLft == 2 ? prefix : "";
+			let sufTpl = strict || interRgt == 2 ? suffix : "";
+			let interCharsTpl = sufTpl + gapTpl + preTpl;
+			if (capt) {
 				if (interOR) reTpl = preTpl + "(" + reTpl.join(")" + sufTpl + "|" + preTpl + "(") + ")" + sufTpl;
 				else {
 					reTpl = "(" + reTpl.join(")(" + interCharsTpl + ")(") + ")";
@@ -178,15 +209,12 @@ var uFuzzy = (function() {
 				reTpl = reTpl.join(interCharsTpl);
 				reTpl = preTpl + reTpl + sufTpl;
 			}
-			return [
-				new RegExp(reTpl, "i" + uFlag),
-				parts,
-				contrs
-			];
+			return new RegExp(reTpl, "i" + uFlag);
 		};
 		const filter = (haystack, needle, idxs) => {
-			let [query] = prepQuery(needle);
-			if (query == null) return null;
+			let parts = split(needle);
+			if (parts.length == 0) return null;
+			let query = prepQuery(prepTerms(parts));
 			let out = [];
 			if (idxs != null) for (let i = 0; i < idxs.length; i++) {
 				let idx = idxs[i];
@@ -198,20 +226,22 @@ var uFuzzy = (function() {
 		let withIntraBound = !!_intraBound;
 		let interBound = new RegExp(_interBound, uFlag);
 		let intraBound = new RegExp(_intraBound, uFlag);
+		const innerBound = (str, i) => withIntraBound && intraBound.test(str[i - 1] + str[i]) ? 1 : 0;
+		const lftBound = (str, i) => i == 0 || interBound.test(str[i - 1]) ? 2 : innerBound(str, i);
+		const rgtBound = (str, i) => i == str.length || interBound.test(str[i]) ? 2 : innerBound(str, i);
 		const info = (idxs, haystack, needle) => {
-			let [query, parts, contrs] = prepQuery(needle, 1);
-			let partsCased = split(needle, true);
-			let [queryR] = prepQuery(needle, 2);
-			let partsLen = parts.length;
-			let _terms = Array(partsLen);
-			let _termsCased = Array(partsLen);
-			for (let j = 0; j < partsLen; j++) {
-				let part = parts[j];
-				let partCased = partsCased[j];
-				let term = part[0] == "\"" ? part.slice(1, -1) : part + contrs[j];
-				let termCased = partCased[0] == "\"" ? partCased.slice(1, -1) : partCased + contrs[j];
-				_terms[j] = term;
-				_termsCased[j] = termCased;
+			let _termsCased = [];
+			let _terms = split(needle, false, _termsCased);
+			let termTpl = prepTerms(_terms);
+			let rangeTpl = intraMode == 0 && intraIns > 0 ? prepTerms(_terms, true) : null;
+			let query = prepQuery(termTpl, true);
+			let queryR = rangeTpl && prepQuery(rangeTpl, true);
+			let strictQuery, strictQueryR;
+			let partsLen = _terms.length;
+			let exacts = [];
+			for (let j = 0; j < partsLen; j++) if (_terms[j][0] == "\"") {
+				_termsCased[j] = _terms[j].slice(1, -1);
+				_terms[j] = toLower(_termsCased[j]);
 			}
 			let len = idxs.length;
 			let field = Array(len).fill(0);
@@ -229,14 +259,11 @@ var uFuzzy = (function() {
 				interRgt1: field.slice(),
 				ranges: Array(len)
 			};
-			let mayDiscard = interLft == 1 || interRgt == 1;
 			let ii = 0;
-			for (let i = 0; i < idxs.length; i++) {
-				let mhstr = haystack[idxs[i]];
-				let m = mhstr.match(query);
+			const score = (idx, mhstr, m, prev, failed) => {
 				let start = m.index + m[1].length;
+				let prevPos = prev && prev.index + prev[1].length;
 				let idxAcc = start;
-				let disc = false;
 				let lft2 = 0;
 				let lft1 = 0;
 				let rgt2 = 0;
@@ -246,129 +273,77 @@ var uFuzzy = (function() {
 				let cases = 0;
 				let inter = 0;
 				let intra = 0;
-				let refine = [];
+				let refine = queryR && [];
 				for (let j = 0, k = 2; j < partsLen; j++, k += 2) {
 					let group = toLower(m[k]);
 					let term = _terms[j];
 					let termCased = _termsCased[j];
 					let termLen = term.length;
-					let groupLen = group.length;
+					let groupLen = m[k].length;
 					let fullMatch = group == term;
-					if (m[k] == termCased) cases++;
-					if (!fullMatch && m[k + 1].length >= termLen) {
-						let idxOf = toLower(m[k + 1]).indexOf(term);
-						if (idxOf > -1) {
-							refine.push(idxAcc, groupLen, idxOf, termLen);
+					let lft = fullMatch || interLft ? lftBound(mhstr, idxAcc) : 0;
+					let rgt = lft >= interLft && (fullMatch || interRgt) ? rgtBound(mhstr, idxAcc + groupLen) : 0;
+					if ((!fullMatch || lft < interLft || rgt < interRgt) && m[k + 1].length >= termLen) {
+						let re = exacts[j] ??= new RegExp(escapeRegExp(term), "i" + uFlag);
+						let junk = m[k + 1];
+						let from = 0;
+						while (from + termLen <= junk.length) {
+							let idxOf = junk.slice(from).search(re);
+							if (idxOf == -1) break;
+							idxOf += from;
+							from = idxOf + 1;
+							let pos = idxAcc + groupLen + idxOf;
+							let pre = lftBound(mhstr, pos);
+							if (pre < interLft) continue;
+							let suf = rgtBound(mhstr, pos + termLen);
+							if (suf < interRgt) continue;
+							if (j > 0 && (opts.interIns != inf || opts.interChars != ".")) {
+								gapRe ??= new RegExp("^" + gapTpl + "$", "i" + uFlag);
+								if (!gapRe.test(mhstr.slice(idxAcc - m[k - 1].length, pos))) break;
+							}
+							refine?.push(idxAcc, groupLen, idxOf, termLen);
 							idxAcc += refineMatch(m, k, idxOf, termLen);
 							group = term;
 							groupLen = termLen;
 							fullMatch = true;
+							lft = pre;
+							rgt = suf;
 							if (j == 0) start = idxAcc;
+							break;
 						}
 					}
-					if (mayDiscard || fullMatch) {
-						let lftCharIdx = idxAcc - 1;
-						let rgtCharIdx = idxAcc + groupLen;
-						let isPre = false;
-						let isSuf = false;
-						if (lftCharIdx == -1 || interBound.test(mhstr[lftCharIdx])) {
-							fullMatch && lft2++;
-							isPre = true;
-						} else {
-							if (interLft == 2) {
-								disc = true;
-								break;
-							}
-							if (withIntraBound && intraBound.test(mhstr[lftCharIdx] + mhstr[lftCharIdx + 1])) {
-								fullMatch && lft1++;
-								isPre = true;
-							} else if (interLft == 1) {
-								let junk = m[k + 1];
-								let junkIdx = idxAcc + groupLen;
-								if (junk.length >= termLen) {
-									let idxOf = 0;
-									let found = false;
-									let re = new RegExp(term, "ig" + uFlag);
-									let m2;
-									while (m2 = re.exec(junk)) {
-										idxOf = m2.index;
-										let charIdx = junkIdx + idxOf;
-										let lftCharIdx = charIdx - 1;
-										if (lftCharIdx == -1 || interBound.test(mhstr[lftCharIdx])) {
-											lft2++;
-											found = true;
-											break;
-										} else if (intraBound.test(mhstr[lftCharIdx] + mhstr[charIdx])) {
-											lft1++;
-											found = true;
-											break;
-										}
-									}
-									if (found) {
-										isPre = true;
-										refine.push(idxAcc, groupLen, idxOf, termLen);
-										idxAcc += refineMatch(m, k, idxOf, termLen);
-										group = term;
-										groupLen = termLen;
-										fullMatch = true;
-										if (j == 0) start = idxAcc;
-									}
-								}
-								if (!isPre) {
-									disc = true;
-									break;
-								}
-							}
-						}
-						if (rgtCharIdx == mhstr.length || interBound.test(mhstr[rgtCharIdx])) {
-							fullMatch && rgt2++;
-							isSuf = true;
-						} else {
-							if (interRgt == 2) {
-								disc = true;
-								break;
-							}
-							if (withIntraBound && intraBound.test(mhstr[rgtCharIdx - 1] + mhstr[rgtCharIdx])) {
-								fullMatch && rgt1++;
-								isSuf = true;
-							} else if (interRgt == 1) {
-								disc = true;
-								break;
-							}
-						}
-						if (fullMatch) {
-							chars += termLen;
-							if (isPre && isSuf) terms++;
-						}
+					if (lft < interLft || rgt < interRgt) return j + 1 < partsLen ? k : 0;
+					if (m[k] == termCased) cases++;
+					if (fullMatch) {
+						chars += termLen;
+						lft == 2 && lft2++;
+						lft == 1 && lft1++;
+						rgt == 2 && rgt2++;
+						rgt == 1 && rgt1++;
+						if (lft && rgt) terms++;
 					}
 					if (groupLen > termLen) intra += groupLen - termLen;
 					if (j > 0) inter += m[k - 1].length;
-					if (!opts.intraFilt(term, group, idxAcc)) {
-						disc = true;
-						break;
-					}
+					if (!(prev && k < failed && idxAcc == prevPos && m[k] == prev[k]) && !opts.intraFilt(term, group, idxAcc)) return;
+					if (prev) prevPos += prev[k].length + prev[k + 1].length;
 					if (j < partsLen - 1) idxAcc += groupLen + m[k + 1].length;
 				}
-				if (!disc) {
-					info.idx[ii] = idxs[i];
-					info.interLft2[ii] = lft2;
-					info.interLft1[ii] = lft1;
-					info.interRgt2[ii] = rgt2;
-					info.interRgt1[ii] = rgt1;
-					info.chars[ii] = chars;
-					info.terms[ii] = terms;
-					info.cases[ii] = cases;
-					info.interIns[ii] = inter;
-					info.intraIns[ii] = intra;
-					info.start[ii] = start;
-					let m = mhstr.match(queryR);
-					let idxAcc = m.index + m[1].length;
-					let refLen = refine.length;
-					let ri = refLen > 0 ? 0 : 1e400;
-					let lastRi = refLen - 4;
-					for (let i = 2; i < m.length;) {
-						let len = m[i].length;
-						if (ri <= lastRi && refine[ri] == idxAcc) {
+				info.idx[ii] = idx;
+				info.interLft2[ii] = lft2;
+				info.interLft1[ii] = lft1;
+				info.interRgt2[ii] = rgt2;
+				info.interRgt1[ii] = rgt1;
+				info.chars[ii] = chars;
+				info.terms[ii] = terms;
+				info.cases[ii] = cases;
+				info.interIns[ii] = inter;
+				info.intraIns[ii] = intra;
+				info.start[ii] = start;
+				if (queryR) {
+					m = mhstr.match(prev ? strictQueryR ??= prepQuery(rangeTpl, true, true) : queryR);
+					idxAcc = m.index + m[1].length;
+					for (let i = 2, ri = 0; ri < refine.length && i < m.length; i += 2) {
+						if (refine[ri] == idxAcc) {
 							let groupLen = refine[ri + 1];
 							let idxOf = refine[ri + 2];
 							let termLen = refine[ri + 3];
@@ -381,26 +356,34 @@ var uFuzzy = (function() {
 							m.splice(i, j - i, v);
 							idxAcc += refineMatch(m, i, idxOf, termLen);
 							ri += 4;
-						} else {
-							idxAcc += len;
-							i++;
 						}
+						idxAcc += m[i].length + m[i + 1].length;
 					}
-					idxAcc = m.index + m[1].length;
-					let ranges = info.ranges[ii] = [];
-					let from = idxAcc;
-					let to = idxAcc;
-					for (let i = 2; i < m.length; i++) {
-						let len = m[i].length;
-						idxAcc += len;
-						if (i % 2 == 0) to = idxAcc;
-						else if (len > 0) {
-							ranges.push(from, to);
-							from = to = idxAcc;
-						}
+				}
+				idxAcc = m.index + m[1].length;
+				let ranges = info.ranges[ii] = [];
+				let from = idxAcc;
+				let to = idxAcc;
+				for (let i = 2; i < m.length; i++) {
+					let len = m[i].length;
+					idxAcc += len;
+					if (i % 2 == 0) to = idxAcc;
+					else if (len > 0) {
+						ranges.push(from, to);
+						from = to = idxAcc;
 					}
-					if (to > from) ranges.push(from, to);
-					ii++;
+				}
+				if (to > from) ranges.push(from, to);
+				ii++;
+			};
+			for (let i = 0; i < idxs.length; i++) {
+				let idx = idxs[i];
+				let mhstr = haystack[idx];
+				let m = mhstr.match(query);
+				let failed = score(idx, mhstr, m);
+				if (failed && loose) {
+					let retry = mhstr.match(strictQuery ??= prepQuery(termTpl, true, true));
+					if (retry) score(idx, mhstr, retry, m, failed);
 				}
 			}
 			if (ii < idxs.length) for (let k in info) info[k] = info[k].slice(0, ii);
@@ -419,17 +402,25 @@ var uFuzzy = (function() {
 			let needles = null;
 			let matches = null;
 			let negs = [];
-			needle = needle.replace(NEGS_RE, (m) => {
+			if (needle.includes("-")) needle = needle.replace(NEGS_RE, (m) => {
+				if (m[0] == "\"") return m;
 				let neg = m.trim().slice(1);
-				neg = neg[0] === "\"" ? escapeRegExp(neg.slice(1, -1)) : neg.replace(PUNCT_RE, "");
-				if (neg != "") negs.push(neg);
+				neg = neg[0] == "\"" ? neg.slice(1, -1) : neg.replace(PUNCT_RE, "");
+				if (neg != "") negs.push(escapeRegExp(neg));
 				return "";
 			});
-			let terms = split(needle);
-			let negsRe;
+			let cased = outOfOrder > 0 ? [] : null;
+			let terms = split(needle, false, cased);
+			let exclude;
 			if (negs.length > 0) {
-				negsRe = new RegExp(negs.join("|"), "i" + uFlag);
+				let negsRe = new RegExp(negs.join("|"), "i" + uFlag);
+				exclude = (idxs) => idxs.filter((idx) => !negsRe.test(haystack[idx]));
 				if (terms.length == 0) {
+					if (preFiltered != null) return [
+						exclude(preFiltered),
+						null,
+						null
+					];
 					let idxs = [];
 					for (let i = 0; i < haystack.length; i++) if (!negsRe.test(haystack[i])) idxs.push(i);
 					return [
@@ -444,7 +435,6 @@ var uFuzzy = (function() {
 				null
 			];
 			if (outOfOrder > 0) {
-				let terms = split(needle);
 				if (terms.length > 1) {
 					let terms2 = terms.slice().sort((a, b) => b.length - a.length);
 					for (let ti = 0; ti < terms2.length; ti++) {
@@ -456,11 +446,11 @@ var uFuzzy = (function() {
 						preFiltered = filter(haystack, terms2[ti], preFiltered);
 					}
 					if (terms.length > outOfOrder) return [
-						preFiltered,
+						exclude ? exclude(preFiltered) : preFiltered,
 						null,
 						null
 					];
-					needles = permute(terms).map((perm) => perm.join(" "));
+					needles = permute(cased).map((perm) => perm.join(" "));
 					matches = [];
 					let matchedIdxs = /* @__PURE__ */ new Set();
 					for (let ni = 0; ni < needles.length; ni++) if (matchedIdxs.size < preFiltered.length) {
@@ -473,19 +463,25 @@ var uFuzzy = (function() {
 			}
 			if (needles == null) {
 				needles = [needle];
-				matches = [preFiltered?.length > 0 ? preFiltered : filter(haystack, needle)];
+				matches = [preFiltered ?? filter(haystack, needle)];
 			}
 			let retInfo = null;
 			let retOrder = null;
-			if (negs.length > 0) matches = matches.map((idxs) => idxs.filter((idx) => !negsRe.test(haystack[idx])));
+			if (exclude) matches = matches.map(exclude);
 			if (matches.reduce((acc, idxs) => acc + idxs.length, 0) <= infoThresh) {
 				retInfo = {};
 				retOrder = [];
+				let retry;
 				for (let ni = 0; ni < matches.length; ni++) {
-					let idxs = matches[ni];
-					if (idxs == null || idxs.length == 0) continue;
 					let needle = needles[ni];
+					let idxs = matches[ni];
+					if (retry?.length) idxs = idxs.concat(filter(haystack, needle, retry));
+					if (idxs.length == 0) continue;
 					let _info = info(idxs, haystack, needle);
+					if (ni + 1 < matches.length && (retry?.length || _info.idx.length < idxs.length)) {
+						let accepted = new Set(_info.idx);
+						retry = (retry ?? []).concat(matches[ni]).filter((idx) => !accepted.has(idx));
+					}
 					let order = opts.sort(_info, haystack, needle, compare);
 					if (ni > 0) for (let i = 0; i < order.length; i++) order[i] += retOrder.length;
 					for (let k in _info) retInfo[k] = (retInfo[k] ?? []).concat(_info[k]);
@@ -502,7 +498,7 @@ var uFuzzy = (function() {
 			search: (...args) => {
 				return _search(...args);
 			},
-			split,
+			split: (needle, keepCase) => split(needle, keepCase),
 			filter,
 			info,
 			sort: opts.sort

@@ -18,6 +18,28 @@ test('quoted phrases stay separate from adjacent words and phrases', () => {
 	assert.deepEqual(uf.filter(['foo bar baz', 'foo bar and baz'], 'foo"bar baz"'), [0]);
 });
 
+for (const intraMode of [0, 1]) {
+	test(`quoted contractions stay literal in intraMode ${intraMode}`, () => {
+		const uf = new uFuzzy({ intraMode, intraIns: 1 });
+		const haystack = ["Assassin's Creed II", 'Assassin Creed', "King's Quest", 'King Quest'];
+		const [idxs, info] = uf.search(haystack, `"Assassin's Creed"`);
+
+		assert.deepEqual(idxs, [0]);
+		assert.deepEqual(info.ranges, [[0, 16]]);
+		assert.deepEqual(info.chars, [16]);
+		assert.deepEqual(uf.filter(haystack, `"King's"`), [2]);
+	});
+}
+
+test('only exclusions outside quoted phrases remove results', () => {
+	const uf = new uFuzzy();
+	const haystack = ['unlimited if -1', 'unlimited if empty', 'if -1 unlimited', 'unlimited if -1 (legacy)'];
+
+	assert.deepEqual(uf.search(haystack, '"if -1"')[0], [0, 2, 3]);
+	assert.deepEqual(uf.search(haystack, '"if -1" unlimited -legacy', 2)[0], [2, 0]);
+	assert.deepEqual(uf.search(haystack, 'unlimited -"if -1"')[0], [1]);
+});
+
 test('quoted phrases work with a Cyrillic-only alphabet', () => {
 	const uf = new uFuzzy({ alpha: 'а-яё' });
 
