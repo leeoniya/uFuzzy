@@ -7,9 +7,6 @@ const inf = Infinity;
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions#escaping
 const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// meh, magic tmp placeholder, must be tolerant to toLocaleLowerCase(), interSplit, and intraSplit
-const EXACT_HERE = 'eexxaacctt';
-
 const PUNCT_RE = /\p{P}/gu;
 
 const LATIN_UPPER = 'A-Z';
@@ -167,7 +164,7 @@ export default function uFuzzy(opts) {
 	let uFlag = unicode ? 'u' : '';
 
 	const quotedAny = '".+?"';
-	const EXACTS_RE = new RegExp(quotedAny, 'gi' + uFlag);
+	const EXACTS_RE = new RegExp(`(${quotedAny})`, uFlag);
 	const NEGS_RE = new RegExp(`(?:\\s+|^)-(?:${intraChars}+|${quotedAny})`, 'gi' + uFlag);
 
 	let { intraRules } = opts;
@@ -226,23 +223,35 @@ export default function uFuzzy(opts) {
 	let contrsRe = new RegExp(intraContr, 'gi' + uFlag);
 
 	const split = (needle, keepCase = false) => {
-		let exacts = [];
+		let parts = needle.split(EXACTS_RE);
+		let terms = [];
 
-		needle = needle.replace(EXACTS_RE, m => {
-			exacts.push(m);
-			return EXACT_HERE;
-		});
+		for (let i = 0; i < parts.length; i++) {
+			let part = parts[i];
 
-		needle = needle.replace(trimRe, '');
+			// split() keeps captured quoted phrases at odd indices
+			if (i % 2) {
+				terms.push(part);
+				continue;
+			}
 
-		if (!keepCase)
-			needle = toLower(needle);
+			part = part.replace(trimRe, '');
 
-		if (withIntraSplit)
-			needle = needle.replace(intraSplit, m => m[0] + ' ' + m[1]);
+			if (!part)
+				continue;
 
-		let j = 0;
-		return needle.split(interSplit).filter(t => t != '').map(v => v === EXACT_HERE ? exacts[j++] : v);
+			if (!keepCase)
+				part = toLower(part);
+
+			if (withIntraSplit && intraSplit.test(part))
+				part = part.replace(intraSplit, m => m[0] + ' ' + m[1]);
+
+			for (let term of part.split(interSplit))
+				if (term != '')
+					terms.push(term);
+		}
+
+		return terms;
 	};
 
 	const NUM_OR_ALPHA_RE = /[^\d]+|\d+/g;

@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "build": "rollup -c",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "repository": {
     "type": "git",
@@ -39,7 +39,7 @@
   },
   "homepage": "https://github.com/leeoniya/uFuzzy#readme",
   "devDependencies": {
-    "@rollup/plugin-terser": "^1.0.0",
-    "rollup": "^4.63.1"
+    "@rollup/plugin-terser": "^1.1.0",
+    "rollup": "^5.2.1"
   }
 }
