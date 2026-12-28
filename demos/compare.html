@@ -191,6 +191,10 @@
 						infoThresh
 						<input class="uf" id="infoThresh" type="text" value="1000" placeholder="Inf" style="width: 94px;">
 					</label>
+					<label title="Skip ranking for one character. For longer queries above infoThresh, rank all exact word-prefix matches first. Otherwise rank normally.">
+						<input class="uf" id="rankPrefixes" type="checkbox" checked>
+						rankPrefixes
+					</label>
 					<br>
 					<label>
 						sortPreset
@@ -198,6 +202,10 @@
 							<option value="search">search</option>
 							<option value="typeahead">typeahead</option>
 						</select>
+					</label>
+					<label title="When rankPrefixes is off, skip ranking for one character above this count. Leave blank for no extra limit.">
+						infoThresh1
+						<input class="uf" id="infoThresh1" type="text" placeholder="Inf">
 					</label>
 				</div>
 
@@ -275,6 +283,7 @@
 			function fmtResult(lib, found, toStr, haystack, elapsed) {
 				let allCount = fmtNum(haystack.length);
 				let foundCount = fmtNum(found.length);
+				const prefixStats = found.prefixRanked == null ? '' : `, ${fmtNum(found.prefixRanked)} prefix-ranked`;
 
 				if (BENCH)
 					found = [];
@@ -284,7 +293,7 @@
 				return [
 					`${lib.name} <a href="${lib.repo}" target="_blank">repo</a>` + (lib.demo ? ` <a href="${lib.demo}" target="_blank">demo</a>` : ''),
 					'='.repeat(50),
-					`${foundCount} results (of ${allCount}), ${elapsed.toFixed(1)}ms`,
+					`${foundCount} results (of ${allCount})${prefixStats}, ${elapsed.toFixed(1)}ms`,
 					'',
 					found.join('\n'),
 				].join('\n');
@@ -429,15 +438,19 @@
 					//	console.timeEnd('latinize');
 
 						let u = new uFuzzy(opts);
+						let prefixMatcher;
+						const rankPrefixesEl = document.getElementById('rankPrefixes');
 
 						const infoThreshEl = document.getElementById('infoThresh');
-						const getInfoThresh = () => +(infoThreshEl.value || Infinity);
-						let infoThresh = getInfoThresh();
+						const infoThresh1El = document.getElementById('infoThresh1');
+						let infoThresh, infoThresh1;
 
-						infoThreshEl.addEventListener('input', e => {
-							infoThresh = getInfoThresh();
-							ufSearch(e);
-						});
+						const readThresholds = () => {
+							infoThresh1El.disabled = rankPrefixesEl.checked;
+							infoThresh = +(infoThreshEl.value || Infinity);
+							infoThresh1 = rankPrefixesEl.checked ? 0 : Math.min(infoThresh, +(infoThresh1El.value || Infinity));
+						};
+						readThresholds();
 
 						const bump = e => {
 							let v = e.target.value;
@@ -461,11 +474,21 @@
 						};
 
 						const ufSearch = e => {
+							prefixMatcher = null;
 							prefixCache.length = 0;
 							tmpOnlyLib = 'uFuzzy';
 							document.getElementById("search").dispatchEvent(new Event('input', {bubbles: true, cancelable: true}));
 							tmpOnlyLib = null;
 						};
+
+						const updateThresholds = () => {
+							readThresholds();
+							ufSearch();
+						};
+
+						infoThreshEl.addEventListener('input', updateThresholds);
+						infoThresh1El.addEventListener('input', updateThresholds);
+						rankPrefixesEl.addEventListener('change', updateThresholds);
 
 						document.getElementById('intraMode').addEventListener('change', e => {
 							let v = e.target.value;
@@ -602,13 +625,46 @@
 							return idxs;
 						}
 
+						function rankPrefixes(idxs, needle) {
+							prefixMatcher ??= new uFuzzy({...opts, interLft: 2, intraMode: 0, intraIns: 0});
+
+							// Only search() handles exclusions and permutations. Its preFiltered argument
+							// assumes ordered terms already matched, so scope those searches to the raw hits.
+							const scoped = oooPermute || needle.includes('-');
+							const rows = scoped ? idxs.map(i => haystack[i]) : haystack;
+							const hits = scoped ? null : prefixMatcher.filter(rows, needle, idxs);
+							const [, info, order] = prefixMatcher.search(rows, needle, oooPermute, Infinity, hits);
+							if (!order?.length) {
+								idxs.prefixRanked = 0;
+								return idxs;
+							}
+
+							const ranges = new Map();
+							for (const i of order) {
+								const idx = info.idx[i];
+								ranges.set(scoped ? idxs[idx] : idx, info.ranges[i]);
+							}
+
+							const result = [...ranges.keys()];
+							result.prefixRanked = result.length;
+							for (const idx of idxs) {
+								if (!ranges.has(idx))
+									result.push(idx);
+							}
+
+							toStr = idx => ranges.has(idx) ? uFuzzy.highlight(haystack[idx], ranges.get(idx)) : haystack[idx];
+							return result;
+						}
+
 						return {
 							search: needle => {
 								// Only reuse prefixes when extending a query cannot add matches.
 								let cacheable = usePrefixCache && !oooPermute && !opts.intraMode && opts.interRgt != 2 && !/["-]/.test(needle);
 								let preFiltered = cacheable ? filter(haystack, needle) : null;
 
-								let [idxs, info, order] = u.search(haystack, needle, oooPermute, infoThresh, preFiltered);
+								const single = needle.trim().length == 1;
+								const threshold = single ? infoThresh1 : infoThresh;
+								const [idxs, info, order] = u.search(haystack, needle, oooPermute, threshold, preFiltered);
 
 								if (idxs != null) {
 									if (info != null) {
@@ -620,6 +676,8 @@
 									}
 									else if (idxs.length > 0) {
 										toStr = idx => haystack[idx];
+										if (rankPrefixesEl.checked && !single && idxs.length > infoThresh)
+											return rankPrefixes(idxs, needle);
 										return idxs;
 									}
 								}

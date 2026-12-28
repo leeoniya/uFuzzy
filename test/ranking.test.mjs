@@ -28,6 +28,27 @@ test('case matches are counted per term, including partial prefixes', () => {
 	assert.deepEqual(uf.sort(info, haystack, 'Re ca'), [2, 1, 0]);
 });
 
+test('custom case conversion still runs for matches identical to the normalized term', () => {
+	const calls = [];
+	const uf = new uFuzzy({
+		toLower(str) {
+			calls.push(str);
+			return str.toLowerCase();
+		},
+	});
+	const info = uf.info([0, 1], ['cat', 'Cat'], 'CAT');
+
+	assert.deepEqual(calls, ['CAT', 'cat', 'Cat']);
+	assert.deepEqual(info.chars, [3, 3]);
+});
+
+test('standalone info keeps numeric offsets when the needle has no terms', () => {
+	const info = new uFuzzy().info([0, 1], ['cat', ''], '');
+
+	assert.deepEqual(info.start, [0, 0]);
+	assert.deepEqual(info.ranges, [[0, 0], []]);
+});
+
 test('case scoring counts a contraction suffix only once', () => {
 	const uf = new uFuzzy();
 	const [, info, order] = uf.search(["it's time", "It's time"], "It's time");

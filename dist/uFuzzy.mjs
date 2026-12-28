@@ -12,10 +12,6 @@ const inf = 1e400;
 const SPECIAL_RE = /[.*+?^${}()|[\]\\]/g;
 const escapeRegExp = (str) => SPECIAL_RE.test(str) ? str.replace(SPECIAL_RE, "\\$&") : str;
 const PUNCT_RE = /\p{P}/gu;
-const COLLATE_ARGS = ["en", {
-	numeric: true,
-	sensitivity: "base"
-}];
 const OPTS = {
 	unicode: false,
 	alpha: null,
@@ -52,7 +48,10 @@ function uFuzzy(opts) {
 	intraSub ??= intraMode;
 	intraTrn ??= intraMode;
 	intraDel ??= intraMode;
-	compare ??= typeof Intl == "undefined" ? cmp : new Intl.Collator(...COLLATE_ARGS).compare;
+	compare ??= typeof Intl == "undefined" ? cmp : new Intl.Collator("en", {
+		numeric: true,
+		sensitivity: "base"
+	}).compare;
 	let alpha = opts.letters ?? opts.alpha;
 	if (alpha != null) {
 		let upper = toUpper(alpha);
@@ -180,7 +179,7 @@ function uFuzzy(opts) {
 		let pre = strict || interLft == 2 ? prefix : "";
 		let suf = strict || interRgt == 2 ? suffix : "";
 		let gap = suf + gapTpl + pre;
-		let pattern = capture ? "(" + pre + ")(" + terms.join(")(" + gap + ")(") + ")(" + suf + ".*)" : pre + terms.join(gap) + suf;
+		let pattern = capture ? pre + "(" + terms.join(")(" + gap + ")(") + ")(" + suf + ".*)" : pre + terms.join(gap) + suf;
 		return new RegExp(pattern, "i" + uFlag);
 	};
 	const filter = (haystack, needle, idxs) => filterTerms(haystack, prepTerms(split(needle)), idxs);
@@ -213,6 +212,7 @@ function uFuzzy(opts) {
 		let queryR = rangeTpl && prepQuery(rangeTpl, true);
 		let strictQuery, strictQueryR;
 		let partsLen = _terms.length;
+		let useOffsets = partsLen && !queryR;
 		let exacts = [];
 		for (let j = 0; j < partsLen; j++) if (_terms[j][0] == "\"") {
 			_termsCased[j] = _terms[j].slice(1, -1);
@@ -234,10 +234,9 @@ function uFuzzy(opts) {
 			ranges: Array(len)
 		};
 		let ii = 0;
-		const score = (idx, mhstr, m, prev, failed) => {
-			let start = m.index;
-			let prevPos = prev && prev.index + prev[1].length;
-			let idxAcc = start;
+		const score = (idx, mhstr, m, prev, failed = 0) => {
+			let idxAcc = m.index;
+			let prevEnd;
 			let lft2 = 0;
 			let lft1 = 0;
 			let rgt2 = 0;
@@ -248,18 +247,19 @@ function uFuzzy(opts) {
 			let inter = 0;
 			let intra = 0;
 			let refine;
-			for (let j = 0, k = 2; j < partsLen; j++, k += 2) {
-				let group = toLower(m[k]);
+			for (let j = 0, k = 1; j < partsLen; j++, k += 2) {
+				let match = m[k];
+				let junk = m[k + 1];
 				let term = _terms[j];
-				let termCased = _termsCased[j];
+				let group = toLower === OPTS.toLower && match == term ? term : toLower(match);
 				let termLen = term.length;
-				let groupLen = m[k].length;
+				let groupLen = match.length;
 				let fullMatch = group == term;
+				let next = idxAcc + groupLen + junk.length;
 				let lft = fullMatch || interLft ? lftBound(mhstr, idxAcc) : 0;
 				let rgt = lft >= interLft && (fullMatch || interRgt) ? rgtBound(mhstr, idxAcc + groupLen) : 0;
-				if ((!fullMatch || lft < interLft || rgt < interRgt) && m[k + 1].length >= termLen) {
+				if ((!fullMatch || lft < interLft || rgt < interRgt) && junk.length >= termLen) {
 					let re = exacts[j] ??= new RegExp(escapeRegExp(term), "i" + uFlag);
-					let junk = m[k + 1];
 					let from = 0;
 					while (from + termLen <= junk.length) {
 						let idxOf = junk.slice(from).search(re);
@@ -273,24 +273,21 @@ function uFuzzy(opts) {
 						if (suf < interRgt) continue;
 						if (j > 0 && (opts.interIns != inf || opts.interChars != ".")) {
 							gapRe ??= new RegExp("^" + gapTpl + "$", "i" + uFlag);
-							if (!gapRe.test(mhstr.slice(idxAcc - m[k - 1].length, pos))) break;
+							if (!gapRe.test(mhstr.slice(prevEnd, pos))) break;
 						}
 						if (queryR) (refine ??= []).push(idxAcc, pos, pos + termLen);
-						m[k - 1] += m[k] + junk.slice(0, idxOf);
-						m[k] = junk.slice(idxOf, idxOf + termLen);
-						m[k + 1] = junk.slice(idxOf + termLen);
+						match = junk.slice(idxOf, idxOf + termLen);
 						idxAcc = pos;
 						group = term;
 						groupLen = termLen;
 						fullMatch = true;
 						lft = pre;
 						rgt = suf;
-						if (j == 0) start = idxAcc;
 						break;
 					}
 				}
 				if (lft < interLft || rgt < interRgt) return j + 1 < partsLen ? k : 0;
-				if (m[k] == termCased) cases++;
+				if (match == _termsCased[j]) cases++;
 				if (fullMatch) {
 					chars += termLen;
 					lft == 2 && lft2++;
@@ -300,13 +297,16 @@ function uFuzzy(opts) {
 					if (lft && rgt) terms++;
 				}
 				if (groupLen > termLen) intra += groupLen - termLen;
-				if (j > 0) inter += m[k - 1].length;
-				if (!(prev && k < failed && idxAcc == prevPos && m[k] == prev[k]) && !opts.intraFilt(term, group, idxAcc)) return;
-				if (prev) prevPos += prev[k].length + prev[k + 1].length;
-				if (j < partsLen - 1) idxAcc += groupLen + m[k + 1].length;
+				if (j > 0) inter += idxAcc - prevEnd;
+				prevEnd = idxAcc + groupLen;
+				if (!(k < failed && idxAcc == prev[k - 1] && prevEnd == prev[k]) && !opts.intraFilt(term, group, idxAcc)) return;
+				m[k - 1] = idxAcc;
+				m[k] = prevEnd;
+				idxAcc = next;
 			}
+			m[partsLen * 2] = idxAcc;
 			info.idx[ii] = idx;
-			info.start[ii] = start;
+			info.start[ii] = m[0];
 			info.interLft2[ii] = lft2;
 			info.interLft1[ii] = lft1;
 			info.interRgt2[ii] = rgt2;
@@ -317,14 +317,14 @@ function uFuzzy(opts) {
 			info.interIns[ii] = inter;
 			info.intraIns[ii] = intra;
 			if (queryR) m = mhstr.match(prev ? strictQueryR ??= prepQuery(rangeTpl, true, true) : queryR);
-			let ranges = info.ranges[ii] = [];
-			let from = m.index + m[1].length;
+			let ranges;
+			let from = useOffsets ? m[0] : m.index;
 			let pos = from;
-			for (let i = 2, ri = 0; i < m.length; i += 2) {
-				let end = pos + m[i].length;
-				let next = end + (m[i + 1]?.length ?? 0);
-				if (refine && refine[ri] == pos) {
-					if (pos > from) ranges.push(from, pos);
+			for (let i = 1, ri = 0; i < m.length; i += 2) {
+				let end = useOffsets ? m[i] : pos + m[i].length;
+				let next = useOffsets ? m[i + 1] : end + (m[i + 1]?.length ?? 0);
+				if (refine?.[ri] == pos) {
+					if (pos > from) (ranges ??= []).push(from, pos);
 					from = refine[ri + 1];
 					end = refine[ri + 2];
 					ri += 3;
@@ -333,14 +333,14 @@ function uFuzzy(opts) {
 						next += m[i].length + m[i + 1].length;
 					}
 				}
-				if (next > end) {
-					ranges.push(from, end);
+				if (next > end || i + 2 >= m.length && end > from) {
+					if (ranges) ranges.push(from, end);
+					else ranges = [from, end];
 					from = next;
 				}
 				pos = next;
 			}
-			if (pos > from) ranges.push(from, pos);
-			ii++;
+			info.ranges[ii++] = ranges ?? [];
 		};
 		for (let i = 0; i < idxs.length; i++) {
 			let idx = idxs[i];
@@ -417,11 +417,9 @@ function uFuzzy(opts) {
 		}
 		if (exclude) matches = matches.map(exclude);
 		let raw = matches.length == 1 ? matches[0] : [].concat(...matches);
-		let retInfo = null;
-		let retOrder = null;
 		if (raw.length <= infoThresh) {
-			retInfo = {};
-			retOrder = [];
+			let retInfo = {};
+			let retOrder = [];
 			let retry;
 			for (let ni = 0; ni < matches.length; ni++) {
 				let needle = needles[ni];
@@ -434,20 +432,28 @@ function uFuzzy(opts) {
 					retry = (retry ?? []).concat(matches[ni]).filter((idx) => !accepted.has(idx));
 				}
 				let order = opts.sort(_info, haystack, needle, compare);
-				if (matches.length == 1 && opts.sort === OPTS.sort) return [
-					raw,
-					_info,
-					order
-				];
-				if (ni > 0) for (let i = 0; i < order.length; i++) order[i] += retOrder.length;
-				for (let k in _info) retInfo[k] = (retInfo[k] ?? []).concat(_info[k]);
-				retOrder = retOrder.concat(order);
+				let offset = retOrder.length;
+				if (!offset && opts.sort === OPTS.sort) {
+					retInfo = _info;
+					retOrder = order;
+					continue;
+				}
+				for (let i of order) retOrder.push(i + offset);
+				for (let k in _info) {
+					let col = retInfo[k] ??= [];
+					for (let v of _info[k]) col.push(v);
+				}
 			}
+			return [
+				raw,
+				retInfo,
+				retOrder
+			];
 		}
 		return [
 			raw,
-			retInfo,
-			retOrder
+			null,
+			null
 		];
 	};
 	return {

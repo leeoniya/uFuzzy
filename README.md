@@ -104,6 +104,36 @@ Here is the full library list but with a reduced dataset (just `hearthstone_750`
 
 https://leeoniya.github.io/uFuzzy/demos/compare.html?lists=hearthstone_750,urls_and_titles_600&search=moo
 
+#### Prefix ranking in the comparison demo
+
+The comparison demo enables `rankPrefixes` by default for uFuzzy. This setting affects only the demo, not the `uf.search()` API.
+
+For broad queries, the demo gives priority to matches where **each term starts a word**, regardless of case.
+For example, [`s m`](https://leeoniya.github.io/uFuzzy/demos/compare.html?libs=uFuzzy&search=s%20m) ranks The **S**uper **M**ario Show and **S**pace Adventure **M**ission ahead of Superman.
+Superman still matches, but its `m` does not start a word. With `outOfOrder` enabled, **M**ario **S**uper also qualifies for prefix ranking.
+
+```mermaid
+flowchart TD
+    A[Type a query] --> B{Any matches?}
+    B -->|No| C[Show no results]
+    B -->|Yes| D{Only one character?}
+    D -->|Yes| E[Show matches in their original order]
+    D -->|No| F{More than 1,000 matches?}
+    F -->|No| G[Rank and highlight all matches]
+    F -->|Yes| H[Find matches where every term starts a word]
+    H --> I{Any word-prefix matches?}
+    I -->|No| E
+    I -->|Yes| J[Rank and highlight all word-prefix matches]
+    J --> K[Show them first]
+    K --> L[Keep the remaining matches in their original order]
+```
+
+The threshold (`infoThresh`, default 1,000) determines **which matches to rank**, not how many.
+For example, with the default data, `s m` matches 28,339 rows. The demo ranks all 3,155 word-prefix matches but shows only the first 1,000 results.
+
+To disable prefix ranking, clear `rankPrefixes` or add `&rankPrefixes=0` to the URL.
+With prefix ranking off, `infoThresh1` sets an optional lower threshold for one-character queries.
+
 ---
 ### Questions?
 
@@ -304,7 +334,7 @@ uFuzzy has two operational modes which differ in matching strategy:
 There are 3 phases to a search:
 
 1. **Filter** filters the full `haystack` with a fast RegExp compiled from your `needle` without doing any extra ops. It returns an array of matched indices in original order.
-2. **Info** collects more detailed stats about the filtered matches, such as start offsets, fuzz level, prefix/suffix counters, etc. It also gathers substring match positions for range highlighting. Finally, it filters out any matches that don't conform to the desired prefix/suffix rules. To do all this it re-compiles the `needle` into two more-expensive RegExps that can partition each match. Therefore, it should be run on a reduced subset of the haystack, usually returned by the Filter phase. The [uFuzzy demo](https://leeoniya.github.io/uFuzzy/demos/compare.html?libs=uFuzzy) is gated at <= 1,000 filtered items, before moving ahead with this phase.
+2. **Info** collects more detailed stats about the filtered matches, such as start offsets, fuzz level, prefix/suffix counters, etc. It also gathers substring match positions for range highlighting. Finally, it filters out any matches that don't conform to the desired prefix/suffix rules. To do all this it re-compiles the `needle` into two more-expensive RegExps that can partition each match. Therefore, it should be run on a reduced subset of the haystack, usually returned by the Filter phase. The [comparison demo](#prefix-ranking-in-the-comparison-demo) uses prefix ranking to reduce the number of matches that enter this phase for broad queries.
 3. **Sort** does an `Array.sort()` to determine final result order, utilizing the `info` object returned from the previous phase. A custom sort function can be provided via a uFuzzy option: `{sort: (info, haystack, needle) => idxsOrder}`.
 
 ---
@@ -538,6 +568,7 @@ Still, something is better than a hand-wavy YMMV/do-it-yourself dismissal and ce
 - The search corpus is 162,000 words and phrases, loaded from a 4MB [testdata.json](https://github.com/leeoniya/uFuzzy/blob/main/demos/testdata.json).
 - The benchmark types and deletes these queries one character at a time: `test`, `chest`, `super ma`, `mania`, `puzz`, `prom rem stor`, `twil`.
 - The current demo waits 20 ms after each search or clear. It performs 79 searches and seven clears.
+- The current uFuzzy benchmark uses [prefix ranking](#prefix-ranking-in-the-comparison-demo) by default. For full ranking, add `&rankPrefixes=0&infoThresh=inf` to the URL.
 - The 2023 results below include 86 searches because the old demo repeated each complete query before deletion.
 
 To evaluate the results for each library, or to compare several, simply visit the same page with more `libs` and without `bench`: https://leeoniya.github.io/uFuzzy/demos/compare.html?libs=uFuzzy,fuzzysort,QuickScore,Fuse&search=super%20ma.

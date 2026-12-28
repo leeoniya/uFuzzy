@@ -74,6 +74,18 @@ test('search results do not alias the supplied indices or a custom sort buffer',
 	assert.deepEqual(buffer, [0, 1]);
 });
 
+test('permutations can share a frozen custom sort buffer without accumulating offsets', () => {
+	const buffer = Object.freeze([1, 0]);
+	const uf = new uFuzzy({ sort: () => buffer });
+	const haystack = ['red cat', 'cat red', 'red cats', 'cats red'];
+	const [, info, order] = uf.search(haystack, 'red cat', true);
+
+	assert.deepEqual(info.idx, [0, 2, 1, 3]);
+	assert.deepEqual(order, [1, 0, 3, 2]);
+	order.reverse();
+	assert.deepEqual(buffer, [1, 0]);
+});
+
 test('empty and exclusion-only searches respect the supplied index subset', () => {
 	const uf = new uFuzzy();
 	const haystack = ['game', 'game demo', 'server', 'client'];

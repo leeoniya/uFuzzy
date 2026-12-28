@@ -24,7 +24,7 @@ The demo also includes two local fixes. [Wade](lib/wade.js) no longer returns un
 
    For `t`, fuzzysort returned 10 of 42,409 matches. The limit affected **all 86** benchmark searches. Its default score threshold of `0.5` is a separate decision.
 
-2. **Charge every engine for the same ranking task.** Default uFuzzy skipped scoring, range extraction, and sorting on 36 of 86 searches. Those calls accounted for 1,315,570 of 1,330,078 returned rows. Above `infoThresh`, the demo displays input order, not the best 1,000 hits. For ranked tests, use `?infoThresh=Infinity`. The current `inf` shortcut produces a blank field, which converts to zero. Retain the adaptive default and optional prefix cache as separate results.
+2. **Charge every engine for the same ranking task.** In the baseline, uFuzzy skipped scoring, range extraction, and sorting on 36 of 86 searches. Those calls accounted for 1,315,570 of 1,330,078 returned rows. Above `infoThresh`, the demo showed matches in input order. The live demo now uses [prefix ranking](../README.md#prefix-ranking-in-the-comparison-demo) by default. For full ranking, add `&rankPrefixes=0&infoThresh=inf` to the demo URL. Report results with the optional prefix cache separately.
 
 3. **Measure setup through the first usable index.** [fuzzysort snapshots](https://github.com/farzher/fuzzysort/blob/5d383c90db00c258c2522560448570bec88d39a3/fuzzysort.js#L190-L195) start work in the background. An immediate `fuzzysort.go('', targets)` completes the snapshot. Otherwise, part of indexing can disappear into the one-second delay or the first query. Charge normalization, document wrappers, and index creation to setup. Report cold and warm searches separately.
 

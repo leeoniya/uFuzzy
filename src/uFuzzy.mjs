@@ -8,8 +8,6 @@ const escapeRegExp = str => SPECIAL_RE.test(str) ? str.replace(SPECIAL_RE, "\\$&
 
 const PUNCT_RE = /\p{P}/gu;
 
-const COLLATE_ARGS = ['en', { numeric: true, sensitivity: 'base' }];
-
 const OPTS = {
 	// whether regexps use a /u unicode flag
 	unicode: false,
@@ -145,7 +143,7 @@ export default function uFuzzy(opts) {
 	intraTrn ??= intraMode;
 	intraDel ??= intraMode;
 
-	compare ??= typeof Intl == "undefined" ? cmp : new Intl.Collator(...COLLATE_ARGS).compare;
+	compare ??= typeof Intl == "undefined" ? cmp : new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare;
 
 	let alpha = opts.letters ?? opts.alpha;
 
@@ -365,9 +363,8 @@ export default function uFuzzy(opts) {
 		let gap = suf + gapTpl + pre;
 
 		// info() needs the gap lengths to locate term boundaries and highlight ranges.
-		// The zero-width prefix gives the first term a gap to expand during refinement.
 		let pattern = capture
-			? '(' + pre + ')(' + terms.join(')(' + gap + ')(') + ')(' + suf + '.*)'
+			? pre + '(' + terms.join(')(' + gap + ')(') + ')(' + suf + '.*)'
 			: pre + terms.join(gap) + suf;
 
 		return new RegExp(pattern, 'i' + uFlag);
@@ -422,6 +419,7 @@ export default function uFuzzy(opts) {
 		let queryR = rangeTpl && prepQuery(rangeTpl, true);
 		let strictQuery, strictQueryR;
 		let partsLen = _terms.length;
+		let useOffsets = partsLen && !queryR;
 		let exacts = [];
 
 		for (let j = 0; j < partsLen; j++) {
@@ -465,13 +463,11 @@ export default function uFuzzy(opts) {
 
 		let ii = 0;
 
-		// Captures are [full, junk, term, junk, term, junk]. Return the failed
-		// capture only when a later term could have cut off local refinement.
-		const score = (idx, mhstr, m, prev, failed) => {
-			let start = m.index;
-			let prevPos = prev && prev.index + prev[1].length;
-
-			let idxAcc = start;
+		// Replace [full, term, gap, term, gap, ...] in place with [start, end, start, end, ...].
+		// A retry can then compare offsets without replaying the previous matches.
+		const score = (idx, mhstr, m, prev, failed = 0) => {
+			let idxAcc = m.index;
+			let prevEnd;
 
 			let lft2 = 0;
 			let lft1 = 0;
@@ -486,21 +482,22 @@ export default function uFuzzy(opts) {
 			// Each move records [original start, new start, new end] for the character captures.
 			let refine;
 
-			for (let j = 0, k = 2; j < partsLen; j++, k+=2) {
-				let group     = toLower(m[k]);
+			for (let j = 0, k = 1; j < partsLen; j++, k+=2) {
+				let match     = m[k];
+				let junk      = m[k+1];
 				let term      = _terms[j];
-				let termCased = _termsCased[j];
+				let group     = toLower === OPTS.toLower && match == term ? term : toLower(match);
 				let termLen   = term.length;
-				let groupLen  = m[k].length;
+				let groupLen  = match.length;
 				let fullMatch = group == term;
+				let next      = idxAcc + groupLen + junk.length;
 
 				let lft = fullMatch || interLft ? lftBound(mhstr, idxAcc) : 0;
 				let rgt = lft >= interLft && (fullMatch || interRgt) ? rgtBound(mhstr, idxAcc + groupLen) : 0;
 
 				// Keep the original match until an exact occurrence in the next gap meets both bounds.
-				if ((!fullMatch || lft < interLft || rgt < interRgt) && m[k+1].length >= termLen) {
+				if ((!fullMatch || lft < interLft || rgt < interRgt) && junk.length >= termLen) {
 					let re = exacts[j] ??= new RegExp(escapeRegExp(term), 'i' + uFlag);
-					let junk = m[k+1];
 					let from = 0;
 
 					while (from + termLen <= junk.length) {
@@ -522,26 +519,21 @@ export default function uFuzzy(opts) {
 						// Moving this term extends the preceding gap beyond what the query checked.
 						if (j > 0 && (opts.interIns != inf || opts.interChars != '.')) {
 							gapRe ??= new RegExp('^' + gapTpl + '$', 'i' + uFlag);
-							if (!gapRe.test(mhstr.slice(idxAcc - m[k-1].length, pos)))
+							if (!gapRe.test(mhstr.slice(prevEnd, pos)))
 								break;
 						}
 
 						if (queryR)
 							(refine ??= []).push(idxAcc, pos, pos + termLen);
 
-						// Move the original match and skipped text into the preceding gap.
-						m[k-1] += m[k] + junk.slice(0, idxOf);
-						m[k] = junk.slice(idxOf, idxOf + termLen);
-						m[k+1] = junk.slice(idxOf + termLen);
+						// Refinement moves this term, but not the start of the next one.
+						match = junk.slice(idxOf, idxOf + termLen);
 						idxAcc = pos;
 						group = term;
 						groupLen = termLen;
 						fullMatch = true;
 						lft = pre;
 						rgt = suf;
-
-						if (j == 0)
-							start = idxAcc;
 						break;
 					}
 				}
@@ -549,7 +541,7 @@ export default function uFuzzy(opts) {
 				if (lft < interLft || rgt < interRgt)
 					return j + 1 < partsLen ? k : 0;
 
-				if (m[k] == termCased)
+				if (match == _termsCased[j])
 					cases++;
 
 				if (fullMatch) {
@@ -567,21 +559,23 @@ export default function uFuzzy(opts) {
 					intra += groupLen - termLen; // intraFuzz
 
 				if (j > 0)
-					inter += m[k-1].length; // interFuzz
+					inter += idxAcc - prevEnd;
 
-				// A retry can change an earlier term during refinement. Only reuse unchanged checks.
-				let checked = prev && k < failed && idxAcc == prevPos && m[k] == prev[k];
+				prevEnd = idxAcc + groupLen;
+				let checked = k < failed && idxAcc == prev[k-1] && prevEnd == prev[k];
 				if (!checked && !opts.intraFilt(term, group, idxAcc))
 					return;
-				if (prev)
-					prevPos += prev[k].length + prev[k+1].length;
 
-				if (j < partsLen - 1)
-					idxAcc += groupLen + m[k+1].length;
+				m[k-1] = idxAcc;
+				m[k] = prevEnd;
+				idxAcc = next;
 			}
 
+			// The final offset includes the trailing gap. With no terms it is the match start.
+			m[partsLen*2] = idxAcc;
+
 			info.idx[ii]       = idx;
-			info.start[ii]     = start;
+			info.start[ii]     = m[0];
 			info.interLft2[ii] = lft2;
 			info.interLft1[ii] = lft1;
 			info.interRgt2[ii] = rgt2;
@@ -596,19 +590,19 @@ export default function uFuzzy(opts) {
 			if (queryR)
 				m = mhstr.match(prev ? (strictQueryR ??= prepQuery(rangeTpl, true, true)) : queryR);
 
-			let ranges = info.ranges[ii] = [];
-			let from = m.index + m[1].length;
+			let ranges;
+			let from = useOffsets ? m[0] : m.index;
 			let pos = from;
 
 			// Only text captures identify a move. An empty gap shares the next character's offset.
-			for (let i = 2, ri = 0; i < m.length; i+=2) {
-				let end = pos + m[i].length;
-				let next = end + (m[i+1]?.length ?? 0);
+			for (let i = 1, ri = 0; i < m.length; i+=2) {
+				let end = useOffsets ? m[i] : pos + m[i].length;
+				let next = useOffsets ? m[i+1] : end + (m[i+1]?.length ?? 0);
 
 				// A later exact match replaces all character captures of the original term.
-				if (refine && refine[ri] == pos) {
+				if (refine?.[ri] == pos) {
 					if (pos > from)
-						ranges.push(from, pos);
+						(ranges ??= []).push(from, pos);
 					from = refine[ri+1];
 					end = refine[ri+2];
 					ri += 3;
@@ -619,17 +613,18 @@ export default function uFuzzy(opts) {
 					}
 				}
 
-				if (next > end) {
-					ranges.push(from, end);
+				// Close the range at a gap or at the last nonempty match.
+				if (next > end || (i+2 >= m.length && end > from)) {
+					if (ranges)
+						ranges.push(from, end);
+					else
+						ranges = [from, end];
 					from = next;
 				}
 				pos = next;
 			}
 
-			if (pos > from)
-				ranges.push(from, pos);
-
-			ii++;
+			info.ranges[ii++] = ranges ?? [];
 		};
 
 		for (let i = 0; i < idxs.length; i++) {
@@ -748,13 +743,11 @@ export default function uFuzzy(opts) {
 			matches = matches.map(exclude);
 
 		let raw = matches.length == 1 ? matches[0] : [].concat(...matches);
-		let retInfo = null;
-		let retOrder = null;
 
 		// Count after exclusions but before info() can reject rows.
 		if (raw.length <= infoThresh) {
-			retInfo = {};
-			retOrder = [];
+			let retInfo = {};
+			let retOrder = [];
 
 			// Rank each permutation separately, then combine the results in permutation order.
 			let retry;
@@ -778,24 +771,28 @@ export default function uFuzzy(opts) {
 
 				let order = opts.sort(_info, haystack, needle, compare);
 
-				// Custom sorts can retain or reuse arrays. Only return our own arrays directly.
-				if (matches.length == 1 && opts.sort === OPTS.sort)
-					return [raw, _info, order];
-
-				// Offsets count rows that passed info(), not raw hits.
-				if (ni > 0) {
-					for (let i = 0; i < order.length; i++)
-						order[i] += retOrder.length;
+				// Only the default sort gives us arrays we can extend in place.
+				let offset = retOrder.length;
+				if (!offset && opts.sort === OPTS.sort) {
+					retInfo = _info;
+					retOrder = order;
+					continue;
 				}
 
-				for (let k in _info)
-					retInfo[k] = (retInfo[k] ?? []).concat(_info[k]);
+				for (let i of order)
+					retOrder.push(i + offset);
 
-				retOrder = retOrder.concat(order);
+				for (let k in _info) {
+					let col = retInfo[k] ??= [];
+					for (let v of _info[k])
+						col.push(v);
+				}
 			}
+
+			return [raw, retInfo, retOrder];
 		}
 
-		return [raw, retInfo, retOrder];
+		return [raw, null, null];
 	};
 
 	return {
