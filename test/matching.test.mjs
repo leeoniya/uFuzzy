@@ -38,6 +38,15 @@ test('metacharacters retained by custom splitting are literal in both matching m
 	}
 });
 
+test('MultiInsert keeps escaped punctuation intact when highlighting and refining', () => {
+	const uf = new uFuzzy({ interSplit: '\\s+', intraIns: 1 });
+	const [idxs, info] = uf.search(['C+x+', 'Cxx', 'C+x+ C++'], 'C++');
+
+	assert.deepEqual(idxs, [0, 2]);
+	assert.deepEqual(info.ranges, [[0, 2, 3, 4], [5, 8]]);
+	assert.deepEqual(info.intraIns, [1, 0]);
+});
+
 test('spaces inserted by intraSplit stay literal when only commas separate terms', () => {
 	const uf = new uFuzzy({ interSplit: ',', intraSplit: '[a-z]\\d' });
 	const [idxs, info] = uf.search(['v 2 beta', 'v2 beta'], 'v2,beta');

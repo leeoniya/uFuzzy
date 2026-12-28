@@ -9,15 +9,13 @@
 // src/uFuzzy.mjs
 const cmp = (a, b) => a > b ? 1 : a < b ? -1 : 0;
 const inf = 1e400;
-const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SPECIAL_RE = /[.*+?^${}()|[\]\\]/g;
+const escapeRegExp = (str) => SPECIAL_RE.test(str) ? str.replace(SPECIAL_RE, "\\$&") : str;
 const PUNCT_RE = /\p{P}/gu;
-const LATIN_UPPER = /A-Z/g;
-const LATIN_LOWER = /a-z/g;
 const COLLATE_ARGS = ["en", {
 	numeric: true,
 	sensitivity: "base"
 }];
-const swapAlpha = (str, upper, lower) => str.replace(LATIN_UPPER, upper).replace(LATIN_LOWER, lower);
 const OPTS = {
 	unicode: false,
 	alpha: null,
@@ -59,47 +57,35 @@ function uFuzzy(opts) {
 	if (alpha != null) {
 		let upper = toUpper(alpha);
 		let lower = toLower(alpha);
-		_interSplit = swapAlpha(_interSplit, upper, lower);
-		_intraSplit = swapAlpha(_intraSplit, upper, lower);
-		_interBound = swapAlpha(_interBound, upper, lower);
-		_intraBound = swapAlpha(_intraBound, upper, lower);
-		intraChars = swapAlpha(intraChars, upper, lower);
-		intraContr = swapAlpha(intraContr, upper, lower);
+		let swapAlpha = (str) => str.replace(/A-Z/g, upper).replace(/a-z/g, lower);
+		_interSplit = swapAlpha(_interSplit);
+		_intraSplit = swapAlpha(_intraSplit);
+		_interBound = swapAlpha(_interBound);
+		_intraBound = swapAlpha(_intraBound);
+		intraChars = swapAlpha(intraChars);
+		intraContr = swapAlpha(intraContr);
 	}
 	let uFlag = unicode ? "u" : "";
 	const quotedAny = "\".+?\"";
 	const EXACTS_RE = new RegExp(`(${quotedAny})`, uFlag);
 	const NEGS_RE = new RegExp(`${quotedAny}|(?:\\s+|^)-(?:${quotedAny}|${intraChars}+)`, "gi" + uFlag);
-	let { intraRules } = opts;
-	if (intraRules == null) intraRules = (p) => {
-		let _intraSlice = OPTS.intraSlice, _intraIns = 0, _intraSub = 0, _intraTrn = 0, _intraDel = 0;
-		if (/[^\d]/.test(p)) {
-			let plen = p.length;
-			if (plen <= 4) {
-				if (plen >= 3) {
-					_intraTrn = Math.min(intraTrn, 1);
-					if (plen == 4) _intraIns = Math.min(intraIns, 1);
-				}
-			} else {
-				_intraSlice = intraSlice;
-				_intraIns = intraIns, _intraSub = intraSub, _intraTrn = intraTrn, _intraDel = intraDel;
-			}
-		}
+	const intraRules = opts.intraRules ?? ((p) => {
+		let len = /^\d/.test(p) ? 0 : p.length;
+		let full = len > 4;
 		return {
-			intraSlice: _intraSlice,
-			intraIns: _intraIns,
-			intraSub: _intraSub,
-			intraTrn: _intraTrn,
-			intraDel: _intraDel
+			intraSlice: full ? intraSlice : OPTS.intraSlice,
+			intraIns: full ? intraIns : len == 4 ? Math.min(intraIns, 1) : 0,
+			intraSub: full ? intraSub : 0,
+			intraTrn: full ? intraTrn : len >= 3 ? Math.min(intraTrn, 1) : 0,
+			intraDel: full ? intraDel : 0
 		};
-	};
-	let withIntraSplit = !!_intraSplit;
+	});
 	let intraSplit = new RegExp(_intraSplit, "g" + uFlag);
 	let interSplit = new RegExp(_interSplit, "g" + uFlag);
 	let trimRe = new RegExp("^" + _interSplit + "|" + _interSplit + "$", "g" + uFlag);
 	let contrsRe = new RegExp(intraContr, "gi" + uFlag);
 	const split = (needle, keepCase = false, cased) => {
-		let parts = needle.split(EXACTS_RE);
+		let parts = needle.includes("\"") ? needle.split(EXACTS_RE) : [needle];
 		let terms = [];
 		for (let i = 0; i < parts.length; i++) {
 			let part = parts[i];
@@ -119,7 +105,7 @@ function uFuzzy(opts) {
 				offsets = [0];
 				for (let i = 0, j = 0; i < orig.length; i++) offsets[j += toLower(orig[i]).length] = i + 1;
 			}
-			if (withIntraSplit && intraSplit.test(part)) part = part.replace(intraSplit, (m) => m[0] + " " + m[1]);
+			if (_intraSplit && intraSplit.test(part)) part = part.replace(intraSplit, (m) => m[0] + " " + m[1]);
 			for (let term of part.split(interSplit)) {
 				if (term == "") continue;
 				terms.push(term);
@@ -134,104 +120,95 @@ function uFuzzy(opts) {
 		}
 		return terms;
 	};
-	const NUM_OR_ALPHA_RE = /[^\d]+|\d+/g;
 	const word = `[${alpha ?? "a-z"}\\d]`;
 	const prefix = interLft ? `(?<!${word})` : "";
 	const suffix = interRgt ? `(?!${word})` : "";
 	const loose = interLft == 1 || interRgt == 1;
 	const gapTpl = lazyRepeat(opts.interChars, opts.interIns);
 	let gapRe;
-	const prepTerms = (parts, captureChars = false) => {
-		let contrs = Array(parts.length).fill("");
-		parts = parts.map((p, pi) => p[0] === "\"" ? p : p.replace(contrsRe, (m) => {
-			contrs[pi] = escapeRegExp(m);
+	const intraInsTpl = lazyRepeat(intraChars, intraMode == 1 ? 1 : intraIns);
+	const singleError = (p) => {
+		let { intraSlice, intraIns, intraSub, intraTrn, intraDel } = intraRules(p);
+		let literal = escapeRegExp(p);
+		if (intraIns + intraSub + intraTrn + intraDel == 0) return literal;
+		let [lftIdx, rgtIdx] = intraSlice;
+		let lft = p.slice(0, lftIdx);
+		let rgt = p.slice(rgtIdx);
+		let chars = p.slice(lftIdx, rgtIdx);
+		if (literal != p) {
+			lft = escapeRegExp(lft);
+			rgt = escapeRegExp(rgt);
+			chars = chars.split("").map(escapeRegExp);
+		}
+		if (intraIns == 1 && lft.length == 1 && lft != chars[0]) lft += "(?!" + lft + ")";
+		let variants = [literal];
+		let slice = (i, j) => literal == p ? chars.slice(i, j) : chars.slice(i, j).join("");
+		let edit = (i, j, replacement) => variants.push(lft + slice(0, i) + replacement + slice(j) + rgt);
+		if (intraSub) for (let i = 0; i < chars.length; i++) edit(i, i + 1, intraChars);
+		if (intraTrn) {
+			for (let i = 0; i < chars.length - 1; i++) if (chars[i] != chars[i + 1]) edit(i, i + 2, chars[i + 1] + chars[i]);
+		}
+		if (intraDel) for (let i = 1; i <= chars.length; i++) edit(i, i, "?");
+		if (intraIns) for (let i = 0; i < chars.length; i++) edit(i, i, intraInsTpl);
+		return "(?:" + variants.join("|") + ")";
+	};
+	const prepTerms = (parts, ranges) => parts.map((p, i) => {
+		let contr = "";
+		if (p[0] != "\"" && contrsRe.test(p)) p = p.replace(contrsRe, (m) => {
+			contr = escapeRegExp(m);
 			return "";
-		}));
-		let reTpl;
-		if (intraMode == 1) reTpl = parts.map((p, pi) => {
-			if (p[0] === "\"") return escapeRegExp(p.slice(1, -1));
-			let reTpl = "";
-			for (let m of p.matchAll(NUM_OR_ALPHA_RE)) {
-				let p = m[0];
-				let { intraSlice, intraIns, intraSub, intraTrn, intraDel } = intraRules(p);
-				let literal = escapeRegExp(p);
-				if (intraIns + intraSub + intraTrn + intraDel == 0) reTpl += literal + contrs[pi];
-				else {
-					let [lftIdx, rgtIdx] = intraSlice;
-					let lftChar = escapeRegExp(p.slice(0, lftIdx));
-					let rgtChar = escapeRegExp(p.slice(rgtIdx));
-					let chars = p.slice(lftIdx, rgtIdx);
-					if (literal != p) chars = chars.split("").map(escapeRegExp);
-					let slice = (i, j) => literal == p ? chars.slice(i, j) : chars.slice(i, j).join("");
-					if (intraIns == 1 && lftChar.length == 1 && lftChar != chars[0]) lftChar += "(?!" + lftChar + ")";
-					let numChars = chars.length;
-					let variants = [literal];
-					if (intraSub) for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i) + intraChars + slice(i + 1) + rgtChar);
-					if (intraTrn) {
-						for (let i = 0; i < numChars - 1; i++) if (chars[i] != chars[i + 1]) variants.push(lftChar + slice(0, i) + chars[i + 1] + chars[i] + slice(i + 2) + rgtChar);
-					}
-					if (intraDel) for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i + 1) + "?" + slice(i + 1) + rgtChar);
-					if (intraIns) {
-						let intraInsTpl = lazyRepeat(intraChars, 1);
-						for (let i = 0; i < numChars; i++) variants.push(lftChar + slice(0, i) + intraInsTpl + slice(i) + rgtChar);
-					}
-					reTpl += "(?:" + variants.join("|") + ")" + contrs[pi];
-				}
-			}
-			return reTpl;
 		});
-		else {
-			let intraInsTpl = lazyRepeat(intraChars, intraIns);
-			if (captureChars) intraInsTpl = ")(" + intraInsTpl + ")(";
-			reTpl = parts.map((p, pi) => {
-				if (p[0] === "\"") return escapeRegExp(p.slice(1, -1));
-				if (intraIns == 0) return escapeRegExp(p) + contrs[pi];
-				let chars = p.split("").map(escapeRegExp);
-				if (intraIns == 1 && chars.length > 1 && chars[0] != chars[1]) chars[0] += "(?!" + chars[0] + ")";
-				return chars.join(intraInsTpl) + contrs[pi];
-			});
+		if (p[0] == "\"") {
+			let literal = escapeRegExp(p.slice(1, -1));
+			if (ranges) ranges[i] = literal;
+			return literal;
 		}
-		return reTpl;
-	};
-	const prepQuery = (reTpl, capt = false, strict = false, interOR = false) => {
-		let preTpl = strict || interLft == 2 ? prefix : "";
-		let sufTpl = strict || interRgt == 2 ? suffix : "";
-		let interCharsTpl = sufTpl + gapTpl + preTpl;
-		if (capt) {
-			if (interOR) reTpl = preTpl + "(" + reTpl.join(")" + sufTpl + "|" + preTpl + "(") + ")" + sufTpl;
-			else {
-				reTpl = "(" + reTpl.join(")(" + interCharsTpl + ")(") + ")";
-				reTpl = "(.??" + preTpl + ")" + reTpl + "(" + sufTpl + ".*)";
-			}
-		} else {
-			reTpl = reTpl.join(interCharsTpl);
-			reTpl = preTpl + reTpl + sufTpl;
+		if (intraMode == 1) {
+			let tpl = "";
+			for (let run of p.match(/\D+|\d+/g) ?? []) tpl += singleError(run) + contr;
+			return tpl;
 		}
-		return new RegExp(reTpl, "i" + uFlag);
+		let literal = escapeRegExp(p);
+		if (intraIns == 0) return literal + contr;
+		let chars = p.split("");
+		if (literal != p) chars = chars.map(escapeRegExp);
+		if (intraIns == 1 && chars.length > 1 && chars[0] != chars[1]) chars[0] += "(?!" + chars[0] + ")";
+		if (ranges) ranges[i] = chars.join(")(" + intraInsTpl + ")(") + contr;
+		return chars.join(intraInsTpl) + contr;
+	});
+	const prepQuery = (terms, capture, strict) => {
+		let pre = strict || interLft == 2 ? prefix : "";
+		let suf = strict || interRgt == 2 ? suffix : "";
+		let gap = suf + gapTpl + pre;
+		let pattern = capture ? "(" + pre + ")(" + terms.join(")(" + gap + ")(") + ")(" + suf + ".*)" : pre + terms.join(gap) + suf;
+		return new RegExp(pattern, "i" + uFlag);
 	};
-	const filter = (haystack, needle, idxs) => {
-		let parts = split(needle);
-		if (parts.length == 0) return null;
-		let query = prepQuery(prepTerms(parts));
+	const filter = (haystack, needle, idxs) => filterTerms(haystack, prepTerms(split(needle)), idxs);
+	const filterTerms = (haystack, termTpl, idxs, partition) => {
+		if (termTpl.length == 0) return null;
+		let query = prepQuery(termTpl);
 		let out = [];
-		if (idxs != null) for (let i = 0; i < idxs.length; i++) {
-			let idx = idxs[i];
-			query.test(haystack[idx]) && out.push(idx);
-		}
-		else for (let i = 0; i < haystack.length; i++) query.test(haystack[i]) && out.push(i);
+		if (idxs != null) {
+			let remaining = 0;
+			for (let i = 0; i < idxs.length; i++) {
+				let idx = idxs[i];
+				if (query.test(haystack[idx])) out.push(idx);
+				else if (partition) idxs[remaining++] = idx;
+			}
+			if (partition) idxs.length = remaining;
+		} else for (let i = 0; i < haystack.length; i++) query.test(haystack[i]) && out.push(i);
 		return out;
 	};
-	let withIntraBound = !!_intraBound;
 	let interBound = new RegExp(_interBound, uFlag);
 	let intraBound = new RegExp(_intraBound, uFlag);
-	const innerBound = (str, i) => withIntraBound && intraBound.test(str[i - 1] + str[i]) ? 1 : 0;
+	const innerBound = (str, i) => _intraBound && intraBound.test(str[i - 1] + str[i]) ? 1 : 0;
 	const lftBound = (str, i) => i == 0 || interBound.test(str[i - 1]) ? 2 : innerBound(str, i);
 	const rgtBound = (str, i) => i == str.length || interBound.test(str[i]) ? 2 : innerBound(str, i);
-	const info = (idxs, haystack, needle) => {
+	const info = (idxs, haystack, needle, termTpl) => {
 		let _termsCased = [];
 		let _terms = split(needle, false, _termsCased);
-		let termTpl = prepTerms(_terms);
-		let rangeTpl = intraMode == 0 && intraIns > 0 ? prepTerms(_terms, true) : null;
+		let rangeTpl = intraMode == 0 && intraIns > 0 ? [] : null;
+		if (!termTpl || rangeTpl || opts.intraRules) termTpl = prepTerms(_terms, rangeTpl);
 		let query = prepQuery(termTpl, true);
 		let queryR = rangeTpl && prepQuery(rangeTpl, true);
 		let strictQuery, strictQueryR;
@@ -242,24 +219,23 @@ function uFuzzy(opts) {
 			_terms[j] = toLower(_termsCased[j]);
 		}
 		let len = idxs.length;
-		let field = Array(len).fill(0);
 		let info = {
 			idx: Array(len),
-			start: field.slice(),
-			chars: field.slice(),
-			cases: field.slice(),
-			terms: field.slice(),
-			interIns: field.slice(),
-			intraIns: field.slice(),
-			interLft2: field.slice(),
-			interRgt2: field.slice(),
-			interLft1: field.slice(),
-			interRgt1: field.slice(),
+			start: Array(len),
+			chars: Array(len),
+			cases: Array(len),
+			terms: Array(len),
+			interIns: Array(len),
+			intraIns: Array(len),
+			interLft2: Array(len),
+			interRgt2: Array(len),
+			interLft1: Array(len),
+			interRgt1: Array(len),
 			ranges: Array(len)
 		};
 		let ii = 0;
 		const score = (idx, mhstr, m, prev, failed) => {
-			let start = m.index + m[1].length;
+			let start = m.index;
 			let prevPos = prev && prev.index + prev[1].length;
 			let idxAcc = start;
 			let lft2 = 0;
@@ -271,7 +247,7 @@ function uFuzzy(opts) {
 			let cases = 0;
 			let inter = 0;
 			let intra = 0;
-			let refine = queryR && [];
+			let refine;
 			for (let j = 0, k = 2; j < partsLen; j++, k += 2) {
 				let group = toLower(m[k]);
 				let term = _terms[j];
@@ -299,8 +275,11 @@ function uFuzzy(opts) {
 							gapRe ??= new RegExp("^" + gapTpl + "$", "i" + uFlag);
 							if (!gapRe.test(mhstr.slice(idxAcc - m[k - 1].length, pos))) break;
 						}
-						refine?.push(idxAcc, groupLen, idxOf, termLen);
-						idxAcc += refineMatch(m, k, idxOf, termLen);
+						if (queryR) (refine ??= []).push(idxAcc, pos, pos + termLen);
+						m[k - 1] += m[k] + junk.slice(0, idxOf);
+						m[k] = junk.slice(idxOf, idxOf + termLen);
+						m[k + 1] = junk.slice(idxOf + termLen);
+						idxAcc = pos;
 						group = term;
 						groupLen = termLen;
 						fullMatch = true;
@@ -327,6 +306,7 @@ function uFuzzy(opts) {
 				if (j < partsLen - 1) idxAcc += groupLen + m[k + 1].length;
 			}
 			info.idx[ii] = idx;
+			info.start[ii] = start;
 			info.interLft2[ii] = lft2;
 			info.interLft1[ii] = lft1;
 			info.interRgt2[ii] = rgt2;
@@ -336,42 +316,30 @@ function uFuzzy(opts) {
 			info.cases[ii] = cases;
 			info.interIns[ii] = inter;
 			info.intraIns[ii] = intra;
-			info.start[ii] = start;
-			if (queryR) {
-				m = mhstr.match(prev ? strictQueryR ??= prepQuery(rangeTpl, true, true) : queryR);
-				idxAcc = m.index + m[1].length;
-				for (let i = 2, ri = 0; ri < refine.length && i < m.length; i += 2) {
-					if (refine[ri] == idxAcc) {
-						let groupLen = refine[ri + 1];
-						let idxOf = refine[ri + 2];
-						let termLen = refine[ri + 3];
-						let j = i;
-						let v = "";
-						for (let _len = 0; _len < groupLen; j++) {
-							v += m[j];
-							_len += m[j].length;
-						}
-						m.splice(i, j - i, v);
-						idxAcc += refineMatch(m, i, idxOf, termLen);
-						ri += 4;
-					}
-					idxAcc += m[i].length + m[i + 1].length;
-				}
-			}
-			idxAcc = m.index + m[1].length;
+			if (queryR) m = mhstr.match(prev ? strictQueryR ??= prepQuery(rangeTpl, true, true) : queryR);
 			let ranges = info.ranges[ii] = [];
-			let from = idxAcc;
-			let to = idxAcc;
-			for (let i = 2; i < m.length; i++) {
-				let len = m[i].length;
-				idxAcc += len;
-				if (i % 2 == 0) to = idxAcc;
-				else if (len > 0) {
-					ranges.push(from, to);
-					from = to = idxAcc;
+			let from = m.index + m[1].length;
+			let pos = from;
+			for (let i = 2, ri = 0; i < m.length; i += 2) {
+				let end = pos + m[i].length;
+				let next = end + (m[i + 1]?.length ?? 0);
+				if (refine && refine[ri] == pos) {
+					if (pos > from) ranges.push(from, pos);
+					from = refine[ri + 1];
+					end = refine[ri + 2];
+					ri += 3;
+					while (next < end) {
+						i += 2;
+						next += m[i].length + m[i + 1].length;
+					}
 				}
+				if (next > end) {
+					ranges.push(from, end);
+					from = next;
+				}
+				pos = next;
 			}
-			if (to > from) ranges.push(from, to);
+			if (pos > from) ranges.push(from, pos);
 			ii++;
 		};
 		for (let i = 0; i < idxs.length; i++) {
@@ -384,21 +352,12 @@ function uFuzzy(opts) {
 				if (retry) score(idx, mhstr, retry, m, failed);
 			}
 		}
-		if (ii < idxs.length) for (let k in info) info[k] = info[k].slice(0, ii);
+		if (ii < len) for (let k in info) info[k].length = ii;
 		return info;
 	};
-	const refineMatch = (m, k, idxInNext, termLen) => {
-		let prepend = m[k] + m[k + 1].slice(0, idxInNext);
-		m[k - 1] += prepend;
-		m[k] = m[k + 1].slice(idxInNext, idxInNext + termLen);
-		m[k + 1] = m[k + 1].slice(idxInNext + termLen);
-		return prepend.length;
-	};
 	const OOO_TERMS_LIMIT = 5;
-	const _search = (haystack, needle, outOfOrder, infoThresh = 1e3, preFiltered) => {
-		outOfOrder = !outOfOrder ? 0 : outOfOrder === true ? OOO_TERMS_LIMIT : outOfOrder;
-		let needles = null;
-		let matches = null;
+	const search = (haystack, needle, outOfOrder, infoThresh = 1e3, preFiltered) => {
+		if (outOfOrder === true) outOfOrder = OOO_TERMS_LIMIT;
 		let negs = [];
 		if (needle.includes("-")) needle = needle.replace(NEGS_RE, (m) => {
 			if (m[0] == "\"") return m;
@@ -432,41 +391,35 @@ function uFuzzy(opts) {
 			null,
 			null
 		];
-		if (outOfOrder > 0) {
-			if (terms.length > 1) {
-				let terms2 = terms.slice().sort((a, b) => b.length - a.length);
-				for (let ti = 0; ti < terms2.length; ti++) {
-					if (preFiltered?.length == 0) return [
-						[],
-						null,
-						null
-					];
-					preFiltered = filter(haystack, terms2[ti], preFiltered);
-				}
-				if (terms.length > outOfOrder) return [
-					exclude ? exclude(preFiltered) : preFiltered,
+		let needles, matches, termTpl;
+		if (cased && terms.length > 1) {
+			terms.sort((a, b) => b.length - a.length);
+			for (let term of terms) {
+				if (preFiltered?.length == 0) return [
+					[],
 					null,
 					null
 				];
-				needles = permute(cased).map((perm) => perm.join(" "));
-				matches = [];
-				let matchedIdxs = /* @__PURE__ */ new Set();
-				for (let ni = 0; ni < needles.length; ni++) if (matchedIdxs.size < preFiltered.length) {
-					let preFiltered2 = preFiltered.filter((idx) => !matchedIdxs.has(idx));
-					let matched = filter(haystack, needles[ni], preFiltered2);
-					for (let j = 0; j < matched.length; j++) matchedIdxs.add(matched[j]);
-					matches.push(matched);
-				} else matches.push([]);
+				preFiltered = filter(haystack, term, preFiltered);
 			}
-		}
-		if (needles == null) {
+			if (terms.length > outOfOrder) return [
+				exclude ? exclude(preFiltered) : preFiltered,
+				null,
+				null
+			];
+			needles = permute(cased, (perm) => perm.join(" "));
+			matches = [];
+			for (let perm of needles) matches.push(preFiltered.length ? filterTerms(haystack, prepTerms(split(perm)), preFiltered, true) : []);
+		} else {
 			needles = [needle];
-			matches = [preFiltered ?? filter(haystack, needle)];
+			if (preFiltered == null) termTpl = prepTerms(terms);
+			matches = [termTpl ? filterTerms(haystack, termTpl) : preFiltered.slice()];
 		}
+		if (exclude) matches = matches.map(exclude);
+		let raw = matches.length == 1 ? matches[0] : [].concat(...matches);
 		let retInfo = null;
 		let retOrder = null;
-		if (exclude) matches = matches.map(exclude);
-		if (matches.reduce((acc, idxs) => acc + idxs.length, 0) <= infoThresh) {
+		if (raw.length <= infoThresh) {
 			retInfo = {};
 			retOrder = [];
 			let retry;
@@ -475,30 +428,33 @@ function uFuzzy(opts) {
 				let idxs = matches[ni];
 				if (retry?.length) idxs = idxs.concat(filter(haystack, needle, retry));
 				if (idxs.length == 0) continue;
-				let _info = info(idxs, haystack, needle);
+				let _info = info(idxs, haystack, needle, termTpl);
 				if (ni + 1 < matches.length && (retry?.length || _info.idx.length < idxs.length)) {
 					let accepted = new Set(_info.idx);
 					retry = (retry ?? []).concat(matches[ni]).filter((idx) => !accepted.has(idx));
 				}
 				let order = opts.sort(_info, haystack, needle, compare);
+				if (matches.length == 1 && opts.sort === OPTS.sort) return [
+					raw,
+					_info,
+					order
+				];
 				if (ni > 0) for (let i = 0; i < order.length; i++) order[i] += retOrder.length;
 				for (let k in _info) retInfo[k] = (retInfo[k] ?? []).concat(_info[k]);
 				retOrder = retOrder.concat(order);
 			}
 		}
 		return [
-			[].concat(...matches),
+			raw,
 			retInfo,
 			retOrder
 		];
 	};
 	return {
-		search: (...args) => {
-			return _search(...args);
-		},
+		search,
 		split: (needle, keepCase) => split(needle, keepCase),
 		filter,
-		info,
+		info: (idxs, haystack, needle) => info(idxs, haystack, needle),
 		sort: opts.sort
 	};
 }
@@ -541,10 +497,10 @@ const latinize = (() => {
 	};
 	let accentsMap = {};
 	let accentsTpl = "";
-	for (let r in accents) accents[r].split("").forEach((a) => {
-		accentsTpl += a;
-		accentsMap[a] = r;
-	});
+	for (let r in accents) {
+		accentsTpl += accents[r];
+		for (let a of accents[r]) accentsMap[a] = r;
+	}
 	let accentsRe = new RegExp(`[${accentsTpl}]`, "g");
 	let replacer = (m) => accentsMap[m];
 	return (strings) => {
@@ -554,9 +510,8 @@ const latinize = (() => {
 		return out;
 	};
 })();
-function permute(arr) {
-	arr = arr.slice();
-	let length = arr.length, result = [arr.slice()], c = new Array(length).fill(0), i = 1, k, p;
+function permute(arr, emit) {
+	let length = arr.length, result = [emit(arr)], c = new Array(length).fill(0), i = 1, k, p;
 	while (i < length) if (c[i] < i) {
 		k = i % 2 && c[i];
 		p = arr[i];
@@ -564,7 +519,7 @@ function permute(arr) {
 		arr[k] = p;
 		++c[i];
 		i = 1;
-		result.push(arr.slice());
+		result.push(emit(arr));
 	} else {
 		c[i] = 0;
 		++i;
@@ -575,18 +530,12 @@ const _mark = (part, matched) => matched ? `<mark>${part}</mark>` : part;
 const _append = (acc, part) => acc + part;
 function highlight(str, ranges, mark = _mark, accum = "", append = _append) {
 	accum = append(accum, mark(str.substring(0, ranges[0]), false)) ?? accum;
-	for (let i = 0; i < ranges.length; i += 2) {
-		let fr = ranges[i];
-		let to = ranges[i + 1];
-		accum = append(accum, mark(str.substring(fr, to), true)) ?? accum;
-		if (i < ranges.length - 3) accum = append(accum, mark(str.substring(ranges[i + 1], ranges[i + 2]), false)) ?? accum;
-	}
-	accum = append(accum, mark(str.substring(ranges[ranges.length - 1]), false)) ?? accum;
-	return accum;
+	for (let i = 0; i < ranges.length - 1; i++) accum = append(accum, mark(str.substring(ranges[i], ranges[i + 1]), i % 2 == 0)) ?? accum;
+	return append(accum, mark(str.substring(ranges[ranges.length - 1]), false)) ?? accum;
 }
 uFuzzy.latinize = latinize;
 uFuzzy.permute = (arr) => {
-	return permute([...Array(arr.length).keys()]).sort((a, b) => {
+	return permute([...Array(arr.length).keys()], (perm) => perm.slice()).sort((a, b) => {
 		for (let i = 0; i < a.length; i++) if (a[i] != b[i]) return a[i] - b[i];
 		return 0;
 	}).map((pi) => pi.map((i) => arr[i]));

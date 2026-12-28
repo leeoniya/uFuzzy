@@ -1,73 +1,74 @@
-const DEBUG = false;
-
 const cmp = (a, b) => a > b ? 1 : a < b ? -1 : 0;
 
 const inf = Infinity;
 
 // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions#escaping
-const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SPECIAL_RE = /[.*+?^${}()|[\]\\]/g;
+const escapeRegExp = str => SPECIAL_RE.test(str) ? str.replace(SPECIAL_RE, "\\$&") : str;
 
 const PUNCT_RE = /\p{P}/gu;
 
-const LATIN_UPPER = /A-Z/g;
-const LATIN_LOWER = /a-z/g;
-
 const COLLATE_ARGS = ['en', { numeric: true, sensitivity: 'base' }];
-
-const swapAlpha = (str, upper, lower) => str.replace(LATIN_UPPER, upper).replace(LATIN_LOWER, lower);
 
 const OPTS = {
 	// whether regexps use a /u unicode flag
 	unicode: false,
 
+	// Custom alphabet for the A-Z and a-z ranges in the patterns below.
 	alpha: null,
 
-	// term segmentation & punct/whitespace merging
+	// interSplit merges consecutive separators. intraSplit adds a space
+	// between the two matched characters, as in camelCase.
 	interSplit: "[^A-Za-z\\d']+",
 	intraSplit: "[a-z][A-Z]",
 
-	// inter bounds that will be used to increase lft2/rgt2 info counters
+	// A separator next to a match counts toward interLft2 or interRgt2.
 	interBound: "[^A-Za-z\\d]",
-	// intra bounds that will be used to increase lft1/rgt1 info counters
+
+	// A change of case or a letter-digit boundary counts toward interLft1 or interRgt1.
 	intraBound: "[A-Za-z]\\d|\\d[A-Za-z]|[a-z][A-Z]",
 
 	// inter-bounds mode
-	// 2 = strict (will only match 'man' on whitepace and punct boundaries: Mega Man, Mega_Man, mega.man)
+	// 2 = strict (will only match 'man' on whitespace and punct boundaries: Mega Man, Mega_Man, mega.man)
 	// 1 = loose  (plus allowance for alpha-num and case-change boundaries: MegaMan, 0007man)
 	// 0 = any    (will match 'man' as any substring: megamaniac)
 	interLft: 0,
 	interRgt: 0,
 
-	// allowance between terms
+	// Allowed characters and maximum gap between consecutive terms.
 	interChars: '.',
 	interIns: inf,
 
-	// allowance between chars in terms
+	// In MultiInsert, the limit applies to each gap between characters, not to the whole term.
 	intraChars: "[a-z\\d']", // internally case-insensitive
 	intraIns: null,
 
+	// A contraction such as 'll in we'll must match as an exact suffix.
 	intraContr: "'[a-z]{1,2}\\b",
 
-	// multi-insert or single-error mode
+	// 0 = MultiInsert, 1 = SingleError. A null edit limit defaults to the mode number.
 	intraMode: 0,
 
 	// single-error bounds for errors within terms, default requires exact first char
 	intraSlice: [1, inf],
 
-	// single-error tolerance toggles
-	intraSub: null,
-	intraTrn: null,
-	intraDel: null,
+	// SingleError allows at most one edit, not one of each type.
+	intraSub: null, // substitute one character
+	intraTrn: null, // swap two adjacent characters
+	intraDel: null, // omit one character
 
 	// can post-filter matches that are too far apart in distance or length
 	// (since intraIns is between each char, it can accum to nonsense matches)
 	intraFilt: (term, match, index) => true, // should this also accept WIP info?
 
+	// Case conversion for the alphabet, search terms and matches.
 	toUpper: str => str.toLocaleUpperCase(),
 	toLower: str => str.toLocaleLowerCase(),
+
+	// search() uses this comparison to break ties in the default sort.
 	compare: null,
 
-	// final sorting fn
+	// Return positions in info.idx, not indices into the haystack.
 	sort: (info, haystack, needle, compare = cmp) => {
 		let {
 			idx,
@@ -75,8 +76,6 @@ const OPTS = {
 			terms,
 			interLft2,
 			interLft1,
-		//	interRgt2,
-		//	interRgt1,
 			start,
 			intraIns,
 			interIns,
@@ -88,13 +87,11 @@ const OPTS = {
 			chars[ib] - chars[ia] ||
 			// least char intra-fuzz (most contiguous)
 			intraIns[ia] - intraIns[ib] ||
-			// most prefix bounds, boosted by full term matches
+			// Prefixes get a bonus. A suffix contributes only through a full term match.
 			(
 				(terms[ib] + interLft2[ib] + 0.5 * interLft1[ib]) -
 				(terms[ia] + interLft2[ia] + 0.5 * interLft1[ia])
 			) ||
-			// highest density of match (least span)
-		//	span[ia] - span[ib] ||
 			// highest density of match (least term inter-fuzz)
 			interIns[ia] - interIns[ib] ||
 			// earliest start of match
@@ -119,20 +116,25 @@ export default function uFuzzy(opts) {
 
 	let {
 		unicode,
+
 		interLft,
 		interRgt,
+
 		intraMode,
 		intraSlice,
 		intraIns,
 		intraSub,
 		intraTrn,
 		intraDel,
+
 		intraContr,
 		intraSplit: _intraSplit,
 		interSplit: _interSplit,
+
 		intraBound: _intraBound,
 		interBound: _interBound,
 		intraChars,
+
 		toUpper,
 		toLower,
 		compare,
@@ -151,12 +153,14 @@ export default function uFuzzy(opts) {
 		let upper = toUpper(alpha);
 		let lower = toLower(alpha);
 
-		_interSplit = swapAlpha(_interSplit, upper, lower);
-		_intraSplit = swapAlpha(_intraSplit, upper, lower);
-		_interBound = swapAlpha(_interBound, upper, lower);
-		_intraBound = swapAlpha(_intraBound, upper, lower);
-		intraChars = swapAlpha(intraChars, upper, lower);
-		intraContr = swapAlpha(intraContr, upper, lower);
+		let swapAlpha = str => str.replace(/A-Z/g, upper).replace(/a-z/g, lower);
+
+		_interSplit = swapAlpha(_interSplit);
+		_intraSplit = swapAlpha(_intraSplit);
+		_interBound = swapAlpha(_interBound);
+		_intraBound = swapAlpha(_intraBound);
+		intraChars = swapAlpha(intraChars);
+		intraContr = swapAlpha(intraContr);
 	}
 
 	let uFlag = unicode ? 'u' : '';
@@ -165,54 +169,21 @@ export default function uFuzzy(opts) {
 	const EXACTS_RE = new RegExp(`(${quotedAny})`, uFlag);
 	const NEGS_RE = new RegExp(`${quotedAny}|(?:\\s+|^)-(?:${quotedAny}|${intraChars}+)`, 'gi' + uFlag);
 
-	let { intraRules } = opts;
+	const intraRules = opts.intraRules ?? (p => {
+		// Short terms need stricter rules to avoid unrelated matches.
+		// Digits and 1-2 characters must match exactly. At 3-4 characters, the first character stays fixed.
+		// Allow a swap at 3 characters, or a swap or insertion at 4. Longer terms use the supplied options.
+		let len = /^\d/.test(p) ? 0 : p.length;
+		let full = len > 4;
 
-	if (intraRules == null) {
-		intraRules = p => {
-			// default is exact term matches only
-			let _intraSlice = OPTS.intraSlice, // requires first char
-				_intraIns = 0,
-				_intraSub = 0,
-				_intraTrn = 0,
-				_intraDel = 0;
-
-			// only-digits strings should match exactly, else special rules for short strings
-			if (/[^\d]/.test(p)) {
-				let plen = p.length;
-
-				// prevent junk matches by requiring stricter rules for short terms
-				if (plen <= 4) {
-					if (plen >= 3) {
-						// one swap in non-first char when 3-4 chars
-						_intraTrn = Math.min(intraTrn, 1);
-
-						// or one insertion when 4 chars
-						if (plen == 4)
-							_intraIns = Math.min(intraIns, 1);
-					}
-					// else exact match when 1-2 chars
-				}
-				// use supplied opts
-				else {
-					_intraSlice = intraSlice;
-					_intraIns = intraIns,
-					_intraSub = intraSub,
-					_intraTrn = intraTrn,
-					_intraDel = intraDel;
-				}
-			}
-
-			return {
-				intraSlice: _intraSlice,
-				intraIns: _intraIns,
-				intraSub: _intraSub,
-				intraTrn: _intraTrn,
-				intraDel: _intraDel,
-			};
+		return {
+			intraSlice: full ? intraSlice : OPTS.intraSlice,
+			intraIns: full ? intraIns : len == 4 ? Math.min(intraIns, 1) : 0,
+			intraSub: full ? intraSub : 0,
+			intraTrn: full ? intraTrn : len >= 3 ? Math.min(intraTrn, 1) : 0,
+			intraDel: full ? intraDel : 0,
 		};
-	}
-
-	let withIntraSplit = !!_intraSplit;
+	});
 
 	let intraSplit = new RegExp(_intraSplit, 'g' + uFlag);
 	let interSplit = new RegExp(_interSplit, 'g' + uFlag);
@@ -221,7 +192,7 @@ export default function uFuzzy(opts) {
 	let contrsRe = new RegExp(intraContr, 'gi' + uFlag);
 
 	const split = (needle, keepCase = false, cased) => {
-		let parts = needle.split(EXACTS_RE);
+		let parts = needle.includes('"') ? needle.split(EXACTS_RE) : [needle];
 		let terms = [];
 
 		for (let i = 0; i < parts.length; i++) {
@@ -254,7 +225,7 @@ export default function uFuzzy(opts) {
 					offsets[j += toLower(orig[i]).length] = i + 1;
 			}
 
-			if (withIntraSplit && intraSplit.test(part))
+			if (_intraSplit && intraSplit.test(part))
 				part = part.replace(intraSplit, m => m[0] + ' ' + m[1]);
 
 			for (let term of part.split(interSplit)) {
@@ -277,8 +248,6 @@ export default function uFuzzy(opts) {
 		return terms;
 	};
 
-	const NUM_OR_ALPHA_RE = /[^\d]+|\d+/g;
-
 	// Strict bounds must not consume a separator shared by adjacent terms.
 	const word = `[${alpha ?? 'a-z'}\\d]`;
 	const prefix = interLft ? `(?<!${word})` : '';
@@ -287,196 +256,168 @@ export default function uFuzzy(opts) {
 	const gapTpl = lazyRepeat(opts.interChars, opts.interIns);
 	let gapRe;
 
-	const prepTerms = (parts, captureChars = false) => {
+	const intraInsTpl = lazyRepeat(intraChars, intraMode == 1 ? 1 : intraIns);
 
-		// split out any detected contractions for each term that become required suffixes
-		let contrs = Array(parts.length).fill('');
-		parts = parts.map((p, pi) => p[0] === '"' ? p : p.replace(contrsRe, m => {
-			contrs[pi] = escapeRegExp(m);
-			return '';
-		}));
+	const singleError = p => {
+		let { intraSlice, intraIns, intraSub, intraTrn, intraDel } = intraRules(p);
+		let literal = escapeRegExp(p);
+		if (intraIns + intraSub + intraTrn + intraDel == 0)
+			return literal;
 
-		// array of regexp tpls for each term
-		let reTpl;
+		let [lftIdx, rgtIdx] = intraSlice;
+		let lft = p.slice(0, lftIdx);
+		let rgt = p.slice(rgtIdx);
+		let chars = p.slice(lftIdx, rgtIdx);
 
-		// allows single mutations within each term
+		// Custom splits can retain regexp syntax. Keep escapes intact across edits.
+		if (literal != p) {
+			lft = escapeRegExp(lft);
+			rgt = escapeRegExp(rgt);
+			chars = chars.split('').map(escapeRegExp);
+		}
+
+		// The negative lookahead favors Test over tTest in ManifestTest.
+		// A repeated initial, as in aardvark, must still match twice.
+		if (intraIns == 1 && lft.length == 1 && lft != chars[0])
+			lft += '(?!' + lft + ')';
+
+		let variants = [literal];
+		let slice = (i, j) => literal == p ? chars.slice(i, j) : chars.slice(i, j).join('');
+		let edit = (i, j, replacement) => variants.push(lft + slice(0, i) + replacement + slice(j) + rgt);
+
+		// Alternative order determines which edit wins when several match.
+
+		// Substitution: the replacement must match intraChars.
+		if (intraSub) {
+			for (let i = 0; i < chars.length; i++)
+				edit(i, i + 1, intraChars);
+		}
+
+		// Transposition: a swap of identical neighbors duplicates the literal.
+		if (intraTrn) {
+			for (let i = 0; i < chars.length - 1; i++) {
+				if (chars[i] != chars[i+1])
+					edit(i, i + 2, chars[i+1] + chars[i]);
+			}
+		}
+
+		// Deletion: '?' makes the preceding character optional.
+		if (intraDel) {
+			for (let i = 1; i <= chars.length; i++)
+				edit(i, i, '?');
+		}
+
+		// Insertion: the lazy quantifier favors a match without an extra character.
+		if (intraIns) {
+			for (let i = 0; i < chars.length; i++)
+				edit(i, i, intraInsTpl);
+		}
+
+		return '(?:' + variants.join('|') + ')';
+	};
+
+	const prepTerms = (parts, ranges) => parts.map((p, i) => {
+		// Contractions are required suffixes, not part of the editable text.
+		let contr = '';
+		if (p[0] != '"' && contrsRe.test(p)) {
+			p = p.replace(contrsRe, m => {
+				contr = escapeRegExp(m);
+				return '';
+			});
+		}
+
+		if (p[0] == '"') {
+			let literal = escapeRegExp(p.slice(1, -1));
+			if (ranges)
+				ranges[i] = literal;
+			return literal;
+		}
+
 		if (intraMode == 1) {
-			reTpl = parts.map((p, pi) => {
-				if (p[0] === '"')
-					return escapeRegExp(p.slice(1, -1));
-
-				let reTpl = '';
-
-				// split into numeric and alpha parts, so numbers are only matched as following punct or alpha boundaries, without swaps or insertions
-				for (let m of p.matchAll(NUM_OR_ALPHA_RE)) {
-					let p = m[0];
-
-					let {
-						intraSlice,
-						intraIns,
-						intraSub,
-						intraTrn,
-						intraDel,
-					} = intraRules(p);
-
-					let literal = escapeRegExp(p);
-					if (intraIns + intraSub + intraTrn + intraDel == 0)
-						reTpl += literal + contrs[pi];
-					else {
-						let [lftIdx, rgtIdx] = intraSlice;
-						let lftChar = escapeRegExp(p.slice(0, lftIdx));
-						let rgtChar = escapeRegExp(p.slice(rgtIdx));
-						let chars = p.slice(lftIdx, rgtIdx);
-
-						// Custom splits can retain regexp syntax. Keep escapes intact across edits.
-						if (literal != p)
-							chars = chars.split('').map(escapeRegExp);
-						let slice = (i, j) => literal == p ? chars.slice(i, j) : chars.slice(i, j).join('');
-
-						// neg lookahead to prefer matching 'Test' instead of 'tTest' in ManifestTest or fittest
-						// but skip when search term contains leading repetition (aardvark, aaa)
-						if (intraIns == 1 && lftChar.length == 1 && lftChar != chars[0])
-							lftChar += '(?!' + lftChar + ')';
-
-						let numChars = chars.length;
-
-						let variants = [literal];
-
-						// variants with single char substitutions
-						if (intraSub) {
-							for (let i = 0; i < numChars; i++)
-								variants.push(lftChar + slice(0, i) + intraChars + slice(i + 1) + rgtChar);
-						}
-
-						// variants with single transpositions
-						if (intraTrn) {
-							for (let i = 0; i < numChars - 1; i++) {
-								if (chars[i] != chars[i+1])
-									variants.push(lftChar + slice(0, i) + chars[i+1] + chars[i] + slice(i + 2) + rgtChar);
-							}
-						}
-
-						// variants with single char omissions
-						if (intraDel) {
-							for (let i = 0; i < numChars; i++)
-								variants.push(lftChar + slice(0, i + 1) + '?' + slice(i + 1) + rgtChar);
-						}
-
-						// variants with single char insertions
-						if (intraIns) {
-							let intraInsTpl = lazyRepeat(intraChars, 1);
-
-							for (let i = 0; i < numChars; i++)
-								variants.push(lftChar + slice(0, i) + intraInsTpl + slice(i) + rgtChar);
-						}
-
-						reTpl += '(?:' + variants.join('|') + ')' + contrs[pi];
-					}
-				}
-
-			//	console.log(reTpl);
-
-				return reTpl;
-			});
-		}
-		else {
-			let intraInsTpl = lazyRepeat(intraChars, intraIns);
-
-			// capture at char level
-			if (captureChars) {
-				// sadly, we also have to capture the inter-term junk via parenth-wrapping .*?
-				// to accum other capture groups' indices for \b boosting during scoring
-				intraInsTpl = ')(' + intraInsTpl + ')(';
-			}
-
-			reTpl = parts.map((p, pi) => {
-				if (p[0] === '"')
-					return escapeRegExp(p.slice(1, -1));
-				if (intraIns == 0)
-					return escapeRegExp(p) + contrs[pi];
-
-				let chars = p.split('').map(escapeRegExp);
-				// Prefer Test over tTest, except for repeated initials like aardvark.
-				if (intraIns == 1 && chars.length > 1 && chars[0] != chars[1])
-					chars[0] += '(?!' + chars[0] + ')';
-
-				return chars.join(intraInsTpl) + contrs[pi];
-			});
+			// Apply the rules to each run separately so a typo in the word cannot change the digits.
+			let tpl = '';
+			for (let run of p.match(/\D+|\d+/g) ?? [])
+				tpl += singleError(run) + contr;
+			return tpl;
 		}
 
-		return reTpl;
+		let literal = escapeRegExp(p);
+		if (intraIns == 0)
+			return literal + contr;
+
+		let chars = p.split('');
+		if (literal != p)
+			chars = chars.map(escapeRegExp);
+
+		// Prefer Test over tTest, except for repeated initials like aardvark.
+		if (intraIns == 1 && chars.length > 1 && chars[0] != chars[1])
+			chars[0] += '(?!' + chars[0] + ')';
+
+		// MultiInsert highlights individual characters, but scores whole terms.
+		if (ranges)
+			ranges[i] = chars.join(')(' + intraInsTpl + ')(') + contr;
+		return chars.join(intraInsTpl) + contr;
+	});
+
+	const prepQuery = (terms, capture, strict) => {
+		let pre = strict || interLft == 2 ? prefix : '';
+		let suf = strict || interRgt == 2 ? suffix : '';
+		let gap = suf + gapTpl + pre;
+
+		// info() needs the gap lengths to locate term boundaries and highlight ranges.
+		// The zero-width prefix gives the first term a gap to expand during refinement.
+		let pattern = capture
+			? '(' + pre + ')(' + terms.join(')(' + gap + ')(') + ')(' + suf + '.*)'
+			: pre + terms.join(gap) + suf;
+
+		return new RegExp(pattern, 'i' + uFlag);
 	};
 
-	const prepQuery = (reTpl, capt = false, strict = false, interOR = false) => {
-		let preTpl = strict || interLft == 2 ? prefix : '';
-		let sufTpl = strict || interRgt == 2 ? suffix : '';
-		let interCharsTpl = sufTpl + gapTpl + preTpl;
+	const filter = (haystack, needle, idxs) => filterTerms(haystack, prepTerms(split(needle)), idxs);
 
-		// capture at word level
-		if (capt) {
-			if (interOR) {
-				// this is basically for doing .matchAll() occurence counting and highlighting without needing permuted ooo needles
-				reTpl = preTpl + '(' + reTpl.join(')' + sufTpl + '|' + preTpl + '(') + ')' + sufTpl;
-			}
-			else {
-				// sadly, we also have to capture the inter-term junk via parenth-wrapping .*?
-				// to accum other capture groups' indices for \b boosting during scoring
-				reTpl = '(' + reTpl.join(')(' + interCharsTpl + ')(') + ')';
-				reTpl = '(.??' + preTpl + ')' + reTpl + '(' + sufTpl + '.*)'; // nit: trailing capture here assumes interIns = Inf
-			}
-		}
-		else {
-			reTpl = reTpl.join(interCharsTpl);
-			reTpl = preTpl + reTpl + sufTpl;
-		}
-
-	//	console.log(reTpl);
-
-		return new RegExp(reTpl, 'i' + uFlag);
-	};
-
-	const filter = (haystack, needle, idxs) => {
-		DEBUG && console.time('filter');
-
-		let parts = split(needle);
-		if (parts.length == 0)
+	const filterTerms = (haystack, termTpl, idxs, partition) => {
+		if (termTpl.length == 0)
 			return null;
 
-		let query = prepQuery(prepTerms(parts));
+		let query = prepQuery(termTpl);
 		let out = [];
 
 		if (idxs != null) {
+			// Only permutation searches own the candidate array. Keep misses for the next pass.
+			let remaining = 0;
 			for (let i = 0; i < idxs.length; i++) {
 				let idx = idxs[i];
-				query.test(haystack[idx]) && out.push(idx);
+				if (query.test(haystack[idx]))
+					out.push(idx);
+				else if (partition)
+					idxs[remaining++] = idx;
 			}
+			if (partition)
+				idxs.length = remaining;
 		}
 		else {
 			for (let i = 0; i < haystack.length; i++)
 				query.test(haystack[i]) && out.push(i);
 		}
 
-		DEBUG && console.timeEnd('filter');
-
 		return out;
 	};
-
-	let withIntraBound = !!_intraBound;
 
 	let interBound = new RegExp(_interBound, uFlag);
 	let intraBound = new RegExp(_intraBound, uFlag);
 
-	const innerBound = (str, i) => withIntraBound && intraBound.test(str[i-1] + str[i]) ? 1 : 0;
+	const innerBound = (str, i) => _intraBound && intraBound.test(str[i-1] + str[i]) ? 1 : 0;
 	const lftBound = (str, i) => i == 0          || interBound.test(str[i-1]) ? 2 : innerBound(str, i);
 	const rgtBound = (str, i) => i == str.length || interBound.test(str[i])   ? 2 : innerBound(str, i);
 
-	const info = (idxs, haystack, needle) => {
-		DEBUG && console.time('info');
-
+	const info = (idxs, haystack, needle, termTpl) => {
 		let _termsCased = [];
 		let _terms = split(needle, false, _termsCased);
-		let termTpl = prepTerms(_terms);
-		let rangeTpl = intraMode == 0 && intraIns > 0 ? prepTerms(_terms, true) : null;
+		let rangeTpl = intraMode == 0 && intraIns > 0 ? [] : null;
+
+		// Reuse filter's alternatives unless we need character captures or user rules.
+		if (!termTpl || rangeTpl || opts.intraRules)
+			termTpl = prepTerms(_terms, rangeTpl);
 		let query = prepQuery(termTpl, true);
 		let queryR = rangeTpl && prepQuery(rangeTpl, true);
 		let strictQuery, strictQueryR;
@@ -492,37 +433,33 @@ export default function uFuzzy(opts) {
 
 		let len = idxs.length;
 
-		let field = Array(len).fill(0);
-
 		let info = {
-			// idx in haystack
+			// Index in the original haystack.
 			idx: Array(len),
 
-			// start of match
-			start: field.slice(),
-			// length of match
-		//	span: field.slice(),
+			// Offset of the first matched term after refinement.
+			start: Array(len),
 
-			// contiguous chars matched
-			chars: field.slice(),
+			// Characters in contiguous term matches, including substrings.
+			chars: Array(len),
 
-			// case matched in term (via term.includes(match))
-			cases: field.slice(),
+			// Terms that also match the original case of the needle.
+			cases: Array(len),
 
-			// contiguous (no fuzz) and bounded terms (intra=0, lft2/1, rgt2/1)
-			// excludes terms that are contiguous but have < 2 bounds (substrings)
-			terms: field.slice(),
+			// Contiguous terms with boundaries on both sides. A substring alone does not count.
+			terms: Array(len),
 
-			// cumulative length of unmatched chars (fuzz) within span
-			interIns: field.slice(), // between terms
-			intraIns: field.slice(), // within terms
+			// Total extra characters in the match.
+			interIns: Array(len), // between terms
+			intraIns: Array(len), // within terms
 
-			// interLft/interRgt counters
-			interLft2: field.slice(),
-			interRgt2: field.slice(),
-			interLft1: field.slice(),
-			interRgt1: field.slice(),
+			// Boundary counts for contiguous terms: 2 = strict, 1 = loose.
+			interLft2: Array(len),
+			interRgt2: Array(len),
+			interLft1: Array(len),
+			interRgt1: Array(len),
 
+			// Highlight offsets in [start, end) pairs. Adjacent matches share a range.
 			ranges: Array(len),
 		};
 
@@ -531,12 +468,10 @@ export default function uFuzzy(opts) {
 		// Captures are [full, junk, term, junk, term, junk]. Return the failed
 		// capture only when a later term could have cut off local refinement.
 		const score = (idx, mhstr, m, prev, failed) => {
-			// leading junk
-			let start = m.index + m[1].length;
+			let start = m.index;
 			let prevPos = prev && prev.index + prev[1].length;
 
 			let idxAcc = start;
-		//	let span = m[0].length;
 
 			let lft2 = 0;
 			let lft1 = 0;
@@ -548,7 +483,8 @@ export default function uFuzzy(opts) {
 			let inter = 0;
 			let intra = 0;
 
-			let refine = queryR && [];
+			// Each move records [original start, new start, new end] for the character captures.
+			let refine;
 
 			for (let j = 0, k = 2; j < partsLen; j++, k+=2) {
 				let group     = toLower(m[k]);
@@ -590,8 +526,14 @@ export default function uFuzzy(opts) {
 								break;
 						}
 
-						refine?.push(idxAcc, groupLen, idxOf, termLen);
-						idxAcc += refineMatch(m, k, idxOf, termLen);
+						if (queryR)
+							(refine ??= []).push(idxAcc, pos, pos + termLen);
+
+						// Move the original match and skipped text into the preceding gap.
+						m[k-1] += m[k] + junk.slice(0, idxOf);
+						m[k] = junk.slice(idxOf, idxOf + termLen);
+						m[k+1] = junk.slice(idxOf + termLen);
+						idxAcc = pos;
 						group = term;
 						groupLen = termLen;
 						fullMatch = true;
@@ -639,6 +581,7 @@ export default function uFuzzy(opts) {
 			}
 
 			info.idx[ii]       = idx;
+			info.start[ii]     = start;
 			info.interLft2[ii] = lft2;
 			info.interLft1[ii] = lft1;
 			info.interRgt2[ii] = rgt2;
@@ -649,60 +592,42 @@ export default function uFuzzy(opts) {
 			info.interIns[ii]  = inter;
 			info.intraIns[ii]  = intra;
 
-			info.start[ii] = start;
-		//	info.span[ii] = span;
-
 			// Only MultiInsert needs separate character captures for highlighting.
-			if (queryR) {
+			if (queryR)
 				m = mhstr.match(prev ? (strictQueryR ??= prepQuery(rangeTpl, true, true)) : queryR);
-				idxAcc = m.index + m[1].length;
-
-				// An empty gap shares the next term's offset. Only visit text captures.
-				for (let i = 2, ri = 0; ri < refine.length && i < m.length; i+=2) {
-					if (refine[ri] == idxAcc) {
-						let groupLen = refine[ri+1];
-						let idxOf    = refine[ri+2];
-						let termLen  = refine[ri+3];
-
-						// advance to end of original (full) group match that includes intra-junk
-						let j = i;
-						let v = '';
-						for (let _len = 0; _len < groupLen; j++) {
-							v += m[j];
-							_len += m[j].length;
-						}
-
-						m.splice(i, j - i, v);
-
-						idxAcc += refineMatch(m, i, idxOf, termLen);
-
-						ri += 4;
-					}
-					idxAcc += m[i].length + m[i+1].length;
-				}
-			}
-
-			idxAcc = m.index + m[1].length;
 
 			let ranges = info.ranges[ii] = [];
-			let from = idxAcc;
-			let to = idxAcc;
+			let from = m.index + m[1].length;
+			let pos = from;
 
-			for (let i = 2; i < m.length; i++) {
-				let len = m[i].length;
+			// Only text captures identify a move. An empty gap shares the next character's offset.
+			for (let i = 2, ri = 0; i < m.length; i+=2) {
+				let end = pos + m[i].length;
+				let next = end + (m[i+1]?.length ?? 0);
 
-				idxAcc += len;
+				// A later exact match replaces all character captures of the original term.
+				if (refine && refine[ri] == pos) {
+					if (pos > from)
+						ranges.push(from, pos);
+					from = refine[ri+1];
+					end = refine[ri+2];
+					ri += 3;
 
-				if (i % 2 == 0)
-					to = idxAcc;
-				else if (len > 0) {
-					ranges.push(from, to);
-					from = to = idxAcc;
+					while (next < end) {
+						i += 2;
+						next += m[i].length + m[i+1].length;
+					}
 				}
+
+				if (next > end) {
+					ranges.push(from, end);
+					from = next;
+				}
+				pos = next;
 			}
 
-			if (to > from)
-				ranges.push(from, to);
+			if (pos > from)
+				ranges.push(from, pos);
 
 			ii++;
 		};
@@ -720,34 +645,22 @@ export default function uFuzzy(opts) {
 			}
 		}
 
-		// trim arrays
-		if (ii < idxs.length) {
+		// Boundary checks and intraFilt can reject rows that passed filter().
+		if (ii < len) {
 			for (let k in info)
-				info[k] = info[k].slice(0, ii);
+				info[k].length = ii;
 		}
-
-		DEBUG && console.timeEnd('info');
 
 		return info;
 	};
 
-	const refineMatch = (m, k, idxInNext, termLen) => {
-		// shift the current group into the prior junk
-		let prepend = m[k] + m[k+1].slice(0, idxInNext);
-		m[k-1] += prepend;
-		m[k]    = m[k+1].slice(idxInNext, idxInNext + termLen);
-		m[k+1]  = m[k+1].slice(idxInNext + termLen);
-		return prepend.length;
-	};
-
+	// outOfOrder: true permits up to 5! = 120 permutations. A number sets a custom limit.
 	const OOO_TERMS_LIMIT = 5;
 
 	// returns [idxs, info, order]
-	const _search = (haystack, needle, outOfOrder, infoThresh = 1e3, preFiltered) => {
-		outOfOrder = !outOfOrder ? 0 : outOfOrder === true ? OOO_TERMS_LIMIT : outOfOrder;
-
-		let needles = null;
-		let matches = null;
+	const search = (haystack, needle, outOfOrder, infoThresh = 1e3, preFiltered) => {
+		if (outOfOrder === true)
+			outOfOrder = OOO_TERMS_LIMIT;
 
 		let negs = [];
 
@@ -789,101 +702,87 @@ export default function uFuzzy(opts) {
 				return [idxs, null, null];
 			}
 		}
-		else {
-			// abort search (needle is empty after pre-processing, e.g. no alpha-numeric chars)
-			if (terms.length == 0)
-				return [null, null, null];
-		}
+		else if (terms.length == 0)
+			// No searchable terms or exclusions remain. An aborted search differs from zero matches.
+			return [null, null, null];
 
-	//	console.log(negs);
-	//	console.log(needle);
+		let needles, matches, termTpl;
 
-		if (outOfOrder > 0) {
-			// since uFuzzy is an AND-based search, we can iteratively pre-reduce the haystack by searching
-			// for each term in isolation before running permutations on what's left.
-			// this is a major perf win. e.g. searching "test man ger pp a" goes from 570ms -> 14ms
-			if (terms.length > 1) {
-				// longest -> shortest
-				let terms2 = terms.slice().sort((a, b) => b.length - a.length);
+		if (cased && terms.length > 1) {
+			// Every term must match, regardless of order. Filter by the longest terms first
+			// so each permutation searches only the rows that contain all terms.
+			// The cased terms retain the original order for the first permutation.
+			terms.sort((a, b) => b.length - a.length);
 
-				for (let ti = 0; ti < terms2.length; ti++) {
-					// no haystack item contained all terms
-					if (preFiltered?.length == 0)
-						return [[], null, null];
+			for (let term of terms) {
+				if (preFiltered?.length == 0)
+					return [[], null, null];
 
-					preFiltered = filter(haystack, terms2[ti], preFiltered);
-				}
+				preFiltered = filter(haystack, term, preFiltered);
+			}
 
-				// avoid combinatorial explosion by limiting outOfOrder to 5 terms (120 max searches)
-				// fall back to just filter() otherwise
-				if (terms.length > outOfOrder)
-					return [exclude ? exclude(preFiltered) : preFiltered, null, null];
+			// Above the permutation limit, return unranked AND matches.
+			if (terms.length > outOfOrder)
+				return [exclude ? exclude(preFiltered) : preFiltered, null, null];
 
-				needles = permute(cased).map(perm => perm.join(' '));
+			needles = permute(cased, perm => perm.join(' '));
 
-				// filtered matches for each needle excluding same matches for prior needles
-				matches = [];
-
-				// keeps track of already-matched idxs to skip in follow-up permutations
-				let matchedIdxs = new Set();
-
-				for (let ni = 0; ni < needles.length; ni++) {
-					if (matchedIdxs.size < preFiltered.length) {
-						// filter further for this needle, exclude already-matched
-						let preFiltered2 = preFiltered.filter(idx => !matchedIdxs.has(idx));
-
-						let matched = filter(haystack, needles[ni], preFiltered2);
-
-						for (let j = 0; j < matched.length; j++)
-							matchedIdxs.add(matched[j]);
-
-						matches.push(matched);
-					}
-					else
-						matches.push([]);
-				}
+			// Each raw hit belongs to its first matching permutation. Only misses stay in preFiltered.
+			matches = [];
+			for (let perm of needles) {
+				// Keep empty groups: info() can retry rejected rows in later permutations.
+				matches.push(preFiltered.length ? filterTerms(haystack, prepTerms(split(perm)), preFiltered, true) : []);
 			}
 		}
-
-		// non-ooo or ooo w/single term
-		if (needles == null) {
+		else {
+			// For an ordered search or a single term, preFiltered already contains the positive matches.
 			needles = [needle];
-			matches = [preFiltered ?? filter(haystack, needle)];
-		}
 
-		let retInfo = null;
-		let retOrder = null;
+			if (preFiltered == null)
+				termTpl = prepTerms(terms);
+
+			matches = [termTpl ? filterTerms(haystack, termTpl) : preFiltered.slice()];
+		}
 
 		if (exclude)
 			matches = matches.map(exclude);
 
-		let matchCount = matches.reduce((acc, idxs) => acc + idxs.length, 0);
+		let raw = matches.length == 1 ? matches[0] : [].concat(...matches);
+		let retInfo = null;
+		let retOrder = null;
 
-		// rank, sort, concat
-		if (matchCount <= infoThresh) {
+		// Count after exclusions but before info() can reject rows.
+		if (raw.length <= infoThresh) {
 			retInfo = {};
 			retOrder = [];
 
+			// Rank each permutation separately, then combine the results in permutation order.
 			let retry;
 			for (let ni = 0; ni < matches.length; ni++) {
 				let needle = needles[ni];
 				let idxs = matches[ni];
+
 				if (retry?.length)
 					idxs = idxs.concat(filter(haystack, needle, retry));
 
 				if (idxs.length == 0)
 					continue;
 
-				let _info = info(idxs, haystack, needle);
+				let _info = info(idxs, haystack, needle, termTpl);
 
 				// A raw hit can fail info() in one permutation but pass in another.
 				if (ni + 1 < matches.length && (retry?.length || _info.idx.length < idxs.length)) {
 					let accepted = new Set(_info.idx);
 					retry = (retry ?? []).concat(matches[ni]).filter(idx => !accepted.has(idx));
 				}
+
 				let order = opts.sort(_info, haystack, needle, compare);
 
-				// offset idxs for concat'ing infos
+				// Custom sorts can retain or reuse arrays. Only return our own arrays directly.
+				if (matches.length == 1 && opts.sort === OPTS.sort)
+					return [raw, _info, order];
+
+				// Offsets count rows that passed info(), not raw hits.
 				if (ni > 0) {
 					for (let i = 0; i < order.length; i++)
 						order[i] += retOrder.length;
@@ -896,23 +795,14 @@ export default function uFuzzy(opts) {
 			}
 		}
 
-		return [
-			[].concat(...matches),
-			retInfo,
-			retOrder,
-		];
+		return [raw, retInfo, retOrder];
 	};
 
 	return {
-		search: (...args) => {
-			DEBUG && console.time('search');
-			let out = _search(...args);
-			DEBUG && console.timeEnd('search');
-			return out;
-		},
+		search,
 		split: (needle, keepCase) => split(needle, keepCase),
 		filter,
-		info,
+		info: (idxs, haystack, needle) => info(idxs, haystack, needle),
 		sort: opts.sort,
 	};
 }
@@ -961,10 +851,9 @@ const latinize = (() => {
 	let accentsTpl = '';
 
 	for (let r in accents) {
-		accents[r].split('').forEach(a => {
-			accentsTpl += a;
+		accentsTpl += accents[r];
+		for (let a of accents[r])
 			accentsMap[a] = r;
-		});
 	}
 
 	let accentsRe = new RegExp(`[${accentsTpl}]`, 'g');
@@ -982,11 +871,10 @@ const latinize = (() => {
 })();
 
 // https://stackoverflow.com/questions/9960908/permutations-in-javascript/37580979#37580979
-function permute(arr) {
-	arr = arr.slice();
-
+// Both callers supply a private work array. Search needs only the joined strings.
+function permute(arr, emit) {
 	let length = arr.length,
-		result = [arr.slice()],
+		result = [emit(arr)],
 		c = new Array(length).fill(0),
 		i = 1, k, p;
 
@@ -998,7 +886,7 @@ function permute(arr) {
 			arr[k] = p;
 			++c[i];
 			i = 1;
-			result.push(arr.slice());
+			result.push(emit(arr));
 		} else {
 			c[i] = 0;
 			++i;
@@ -1014,24 +902,15 @@ const _append = (acc, part) => acc + part;
 function highlight(str, ranges, mark = _mark, accum = '', append = _append) {
 	accum = append(accum, mark(str.substring(0, ranges[0]), false)) ?? accum;
 
-	for (let i = 0; i < ranges.length; i+=2) {
-		let fr = ranges[i];
-		let to = ranges[i+1];
+	for (let i = 0; i < ranges.length - 1; i++)
+		accum = append(accum, mark(str.substring(ranges[i], ranges[i+1]), i % 2 == 0)) ?? accum;
 
-		accum = append(accum, mark(str.substring(fr, to), true)) ?? accum;
-
-		if (i < ranges.length - 3)
-			accum = append(accum, mark(str.substring(ranges[i+1], ranges[i+2]), false)) ?? accum;
-	}
-
-	accum = append(accum, mark(str.substring(ranges[ranges.length - 1]), false)) ?? accum;
-
-	return accum;
+	return append(accum, mark(str.substring(ranges[ranges.length - 1]), false)) ?? accum;
 }
 
 uFuzzy.latinize = latinize;
 uFuzzy.permute = arr => {
-	let idxs = permute([...Array(arr.length).keys()]).sort((a,b) => {
+	let idxs = permute([...Array(arr.length).keys()], perm => perm.slice()).sort((a,b) => {
 		for (let i = 0; i < a.length; i++) {
 			if (a[i] != b[i])
 				return a[i] - b[i];

@@ -61,6 +61,19 @@ test('search ranks just the supplied pre-filtered matches', () => {
 	assert.deepEqual(order, [1, 0]);
 });
 
+test('search results do not alias the supplied indices or a custom sort buffer', () => {
+	const subset = Object.freeze([1, 0]);
+	const buffer = Object.freeze([0, 1]);
+	const uf = new uFuzzy({ sort: () => buffer });
+	const [idxs, info, order] = uf.search(['cat', 'cat food'], 'cat', 0, 10, subset);
+
+	idxs.reverse();
+	order.reverse();
+	assert.deepEqual(info.idx, [1, 0]);
+	assert.deepEqual(subset, [1, 0]);
+	assert.deepEqual(buffer, [0, 1]);
+});
+
 test('empty and exclusion-only searches respect the supplied index subset', () => {
 	const uf = new uFuzzy();
 	const haystack = ['game', 'game demo', 'server', 'client'];
@@ -139,6 +152,17 @@ test('out-of-order search ranks each permutation separately and keeps the first 
 	assert.deepEqual(info.ranges, [[0, 4, 5, 8], [0, 4, 5, 8], [0, 7], [0, 3, 6, 10], [0, 3, 4, 8]]);
 	assert.deepEqual(order, [1, 0, 2, 4, 3]);
 	assert.deepEqual(uf.search(haystack, 'taco cat', 2, 4), [idxs, null, null]);
+});
+
+test('search preserves permutation order and duplicate positions in a frozen subset', () => {
+	const uf = new uFuzzy();
+	const haystack = ['a bb ccc', 'a ccc bb', 'bb a ccc', 'bb ccc a', 'ccc a bb', 'ccc bb a'];
+	const subset = Object.freeze([3, 1, 4, 0, 5, 2, 1]);
+	const [idxs, info, order] = uf.search(haystack, 'a bb ccc', 3, 10, subset);
+
+	assert.deepEqual(idxs, [0, 2, 4, 1, 1, 3, 5]);
+	assert.deepEqual(info.idx, idxs);
+	assert.deepEqual(order, [0, 1, 2, 3, 4, 5, 6]);
 });
 
 test('a rejected permutation does not hide a later valid match or inflate the threshold', () => {
