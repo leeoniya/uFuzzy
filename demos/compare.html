@@ -430,11 +430,12 @@
 
 						let u = new uFuzzy(opts);
 
-						let infoThreshEl = document.getElementById('infoThresh');
-						let infoThresh = +infoThreshEl.value;
+						const infoThreshEl = document.getElementById('infoThresh');
+						const getInfoThresh = () => +(infoThreshEl.value || Infinity);
+						let infoThresh = getInfoThresh();
 
 						infoThreshEl.addEventListener('input', e => {
-							infoThresh = +e.target.value;
+							infoThresh = getInfoThresh();
 							ufSearch(e);
 						});
 
@@ -639,17 +640,17 @@
 					script: './lib/fuzzysort.min.js',
 					fulltext: true,
 					repo: 'https://github.com/farzher/fuzzysort',
-					demo: 'https://rawgit.com/farzher/fuzzysort/master/test.html',
+					demo: 'https://farzher.github.io/fuzzysort/test/test.html',
 					opts: {
 					//	limit: 100, // don't return more results than you need!
-					//	threshold: -10000, // don't return bad results
+					//	threshold: 0, // include all matches
 					},
 					setup: (haystack, opts) => {
-						haystack = haystack.map(s => fuzzysort.prepare(s));
+						const targets = fuzzysort.snapshot(haystack);
 
 						return {
 							search: needle => {
-								return fuzzysort.go(needle, haystack, opts);
+								return fuzzysort.go(needle, targets, opts);
 							},
 							toStr: m => {
 								return `<i>${+m.score.toFixed(4)}</i> ` + fuzzysort.highlight(m, '<mark>', '</mark>');
@@ -665,7 +666,11 @@
 					fulltext: false,
 					repo: 'https://github.com/fwextensions/quick-score',
 					demo: 'https://fwextensions.github.io/quick-score-demo/',
-					opts: {},
+					opts: BENCH ? {
+						// Keep QuickScore's cached strings but skip collecting highlight ranges.
+						scorer: (s, q, matches, lowerS, lowerQ, config) =>
+							quickScore.quickScore(s, q, undefined, lowerS, lowerQ, config),
+					} : {},
 					setup: (haystack, opts) => {
 						const wrapMatches = (string, matches) => {
 							const substrings = [];
@@ -684,7 +689,7 @@
 							return substrings.join('');
 						};
 
-						const qs = new quickScore.QuickScore(haystack);
+						const qs = new quickScore.QuickScore(haystack, opts);
 
 						return {
 							search: needle => {
@@ -705,17 +710,16 @@
 					repo: 'https://github.com/krisk/Fuse',
 					demo: 'https://fusejs.io/demo.html',
 					opts: {
-						includeScore: true,
-						includeMatches: true,
+						includeScore: !BENCH,
+						includeMatches: !BENCH,
+						useTokenSearch: true,
+						tokenMatch: 'all',
+						threshold: 0.25,
 						ignoreLocation: true,
-						ignoreFieldNorm: true,
-					//	distance: 50,
-					//	threshold: 0.8,
+						ignoreFieldNorm: false,
 					},
 					setup: (haystack, opts) => {
-					//	const index = Fuse.createIndex([], haystack);
-						const index = null;
-						const fuse = new Fuse(haystack, opts, index);
+						const fuse = new Fuse(haystack, opts);
 
 						// https://github.com/krisk/Fuse/issues/6#issuecomment-455813098
 						const highlightFuse = (inputText, regions = []) => {
@@ -741,11 +745,8 @@
 						};
 
 						return {
-							search: needle => {
-							//	debugger;
-								return fuse.search(needle);
-							},
-							toStr: m => `<i>${+m.score.toFixed(4)}</i> ` + highlightFuse(m.item, m.matches[0].indices),
+							search: needle => needle.trim() ? fuse.search(needle) : [],
+							toStr: m => `<i>${+m.score.toFixed(4)}</i> ` + highlightFuse(m.item, m.matches[0]?.indices),
 						};
 					},
 					search: null,
@@ -755,20 +756,19 @@
 					name: 'FuzzySearch',
 					script: './lib/FuzzySearch.js',
 					fulltext: false,
-					repo: 'https://github.com/wouter2203/fuzzy-search',
+					repo: 'https://github.com/wouterrutgers/fuzzy-search',
 					opts: {
 						caseSensitive: false,
 						sort: true,
 					},
 					setup: (haystack, opts) => {
-						haystack = haystack.map(s => ({s}));
-						let fuzzySearch = new FuzzySearch(haystack, ['s'], opts);
+						const fuzzySearch = new FuzzySearch(haystack, opts);
 
 						return {
 							search: needle => {
 								return fuzzySearch.search(needle);
 							},
-							toStr: m => m.s,
+							toStr: m => m,
 						};
 					},
 					search: null,
@@ -780,15 +780,19 @@
 					script: './lib/FuzzySearch2.min.js',
 					repo: 'https://github.com/jeancroy/FuzzySearch',
 					demo: 'https://rawgit.com/jeancroy/FuzzySearch/master/demo/autocomplete.html',
-					opts: {},
+					opts: {
+						// This build also uses the field minimum for query tokens.
+						token_field_min_length: 1,
+						token_sep: ' .,-:_',
+						normalize: s => s.toLowerCase(),
+						output_map: 'root',
+					},
 					setup: (haystack, opts) => {
-						let searcher = new FuzzySearch2({source: haystack});
+						const searcher = new FuzzySearch2({...opts, source: haystack});
 
 						return {
-							search: needle => {
-								return searcher.search(needle);
-							},
-							toStr: m => m,
+							search: needle => searcher.search(needle),
+							toStr: m => m.item,
 						};
 					},
 					search: null,
@@ -825,12 +829,15 @@
 					demo: 'https://bevacqua.github.io/horsey/',
 					opts: {},
 					setup: (haystack, opts) => {
+						const lower = haystack.map(s => s.toLowerCase());
+
 						return {
 							search: needle => {
 								let matches = [];
+								needle = needle.toLowerCase();
 
 								for (let i = 0; i < haystack.length; i++) {
-									if (fuzzysearch(needle, haystack[i]))
+									if (fuzzysearch(needle, lower[i]))
 										matches.push(haystack[i]);
 								}
 
@@ -849,12 +856,16 @@
 					repo: 'https://github.com/kentcdodds/match-sorter',
 					demo: 'https://codesandbox.io/s/wyk856yo48',
 					opts: {
-						keepDiacritics: true
+						keepDiacritics: true,
 					},
 					setup: (haystack, opts) => {
+						const options = {...opts, threshold: matchSorter.rankings.CONTAINS};
+
 						return {
 							search: needle => {
-								return matchSorter.matchSorter(haystack, needle, opts);
+								const terms = needle.match(/\S+/g);
+								// Apply the first term last so its ranking determines the final order.
+								return terms?.reduceRight((rows, term) => matchSorter.matchSorter(rows, term, options), haystack) ?? [];
 							},
 							toStr: m => m,
 						};
@@ -871,16 +882,15 @@
 					setup: (haystack, opts) => {
 						return {
 							search: needle => {
-								let scores = Array(haystack.length);
+								const scores = [];
 
 								for (let i = 0; i < haystack.length; i++) {
-									scores.push({
-										i,
-										score: LiquidMetal.score(haystack[i],  needle),
-									});
+									const score = LiquidMetal.score(haystack[i], needle);
+									if (score > 0)
+										scores.push({i, score});
 								}
 
-								return scores.filter(m => m.score > 0).sort((a, b) => a.score - b.score);
+								return scores.sort((a, b) => b.score - a.score);
 							},
 							toStr: m => haystack[m.i],
 						};
@@ -895,6 +905,8 @@
 					repo: 'https://github.com/grafana/grafana/blob/main/packages/grafana-ui/src/utils/fuzzy.ts',
 					opts: {},
 					setup: (haystack, opts) => {
+						const lower = haystack.map(s => s.toLowerCase());
+
 						return {
 							search: needle => {
 								let found = [];
@@ -902,16 +914,14 @@
 								needle = needle.toLowerCase();
 
 								for (let i = 0; i < haystack.length; i++) {
-									let m = fuzzyMatch(haystack[i].toLowerCase(), needle);
+									let m = fuzzyMatch(lower[i], needle);
 									if (m.found) {
 										m.idx = i;
 										found.push(m);
 									}
 								}
 
-								found.sort((a,b) => a.distance - b.distance) || cmp(haystack[a.idx], haystack[b.idx]);
-
-								return found;
+								return found.sort((a, b) => a.distance - b.distance);
 							},
 							toStr: m => haystack[m.idx],
 						};
@@ -957,13 +967,16 @@
 					setup: (haystack, opts) => {
 						return {
 							search: needle => {
-								let matches = haystack.filter(s => fzy.hasMatch(needle, s));
-								let scores = matches.map(s => fzy.score(needle, s));
-								let order = Array.from({length: scores.length}, (v, i) => i);
-								order.sort((a, b) => scores[b] - scores[a]);
-								return order.map(i => matches[i]);
+								const matches = [];
+
+								for (const s of haystack) {
+									if (fzy.hasMatch(needle, s))
+										matches.push({s, score: fzy.score(needle, s)});
+								}
+
+								return matches.sort((a, b) => b.score - a.score);
 							},
-							toStr: m => m,
+							toStr: m => m.s,
 						};
 					},
 					search: null,
@@ -978,13 +991,10 @@
 					demo: 'https://fergiemcdowall.github.io/search-index/demo/index.html',
 					opts: {},
 					setup: async (haystack, opts) => {
-						haystack = haystack.map((s, i)=> ({_id: i, s}));//.slice(0, 16_000);
-
-						let db = await SearchIndex();
-						// console.time('flush');
+						const db = new SearchIndex.SearchIndex({name: 'ufuzzy-demo'});
+						await db.VERSION_VALIDATED;
 						await db.FLUSH();
-						// console.timeEnd('flush');
-						await db.PUT(haystack);
+						await db.PUT(haystack.map((s, i) => ({_id: i, s})));
 
 						return {
 							search: async needle => {
@@ -994,7 +1004,7 @@
 
 								return out.RESULT;
 							},
-							toStr: m => haystack[m._id].s,
+							toStr: m => haystack[m._id],
 						};
 					},
 					search: null,
@@ -1007,16 +1017,18 @@
 					fulltext: false,
 					repo: 'https://github.com/nextapps-de/flexsearch',
 					opts: {
-					//	preset: "match",
-						tokenize: "full",
-					//	resolution: 9,
-					//	tokenize: "forward",
+						tokenize: 'full',
+						encoder: {
+							normalize: s => s.toLowerCase(),
+							dedupe: false,
+							numeric: false,
+						},
 					},
 					setup: (haystack, opts) => {
 						const index = new FlexSearch.Index(opts);
 						const searchOpts = {
 							limit: Infinity,
-							suggest: true,
+							suggest: false,
 						};
 
 						for (let i = 0; i < haystack.length; i++)
@@ -1039,14 +1051,11 @@
 					repo: 'https://github.com/kbrsh/wade',
 					opts: {},
 					setup: (haystack, opts) => {
-						Wade.config.stopWords = [];
-
-						const search = Wade(haystack.slice());
+						Wade.config.processors = [s => s.toLowerCase().replace(Wade.config.punctuationRE, '').trim()];
+						const search = Wade(haystack);
 
 						return {
-							search: needle => {
-								return search(needle);
-							},
+							search: needle => search(needle).sort((a, b) => b.score - a.score),
 							toStr: m => haystack[m.index],
 						};
 					},
@@ -1060,17 +1069,37 @@
 					repo: 'https://github.com/olivernn/lunr.js',
 					opts: {},
 					setup: (haystack, opts) => {
-						let index = lunr(function() {
+						lunr.tokenizer.separator = /[\s_-]+/;
+						const index = lunr(function() {
+							this.pipeline.reset();
+							this.searchPipeline.reset();
 							this.field('s');
 
 							for (let i = 0; i < haystack.length; i++)
-								this.add({id: i, s: haystack[i]})
+								this.add({id: i, s: haystack[i]});
 						});
 
 						return {
 							search: needle => {
-								needle = '+' + needle.trim().replace(/\s+/g, '~1 +') + '~1';
-								return index.search(needle);
+								// Only the adapter should add wildcards, never the user's text.
+								const terms = lunr.tokenizer(needle.replace(/\*+/g, ' ')).map(String);
+								if (terms.length == 0)
+									return [];
+
+								// REQUIRED copies the growing document set for every prefix expansion.
+								// Check AND against Lunr's matched terms instead, preserving its ranking.
+								const hits = index.query(q => q.term(terms, {
+									wildcard: lunr.Query.wildcard.TRAILING,
+									usePipeline: false,
+								}));
+
+								if (terms.length == 1)
+									return hits;
+
+								return hits.filter(m => {
+									const matched = Object.keys(m.matchData.metadata);
+									return terms.every(term => matched.some(word => word.startsWith(term)));
+								});
 							},
 							toStr: m => haystack[+m.ref],
 						};
@@ -1085,12 +1114,14 @@
 					repo: 'https://github.com/weixsong/elasticlunr.js',
 					opts: {},
 					setup: (haystack, opts) => {
-						let index = elasticlunr(function() {
+						elasticlunr.tokenizer.setSeperator(/[\s_-]+/);
+						const index = elasticlunr(function() {
+							this.pipeline.reset();
 							this.addField('s');
-							this.setRef('id');
+							this.saveDocument(false);
 
 							for (let i = 0; i < haystack.length; i++)
-								this.addDoc({id: i, s: haystack[i]})
+								this.addDoc({id: i, s: haystack[i]}, false);
 						});
 
 						return {
@@ -1145,20 +1176,16 @@
 					fulltext: false,
 					repo: 'https://github.com/oramasearch/orama',
 					demo: 'https://docs.oramasearch.com/',
-					opts: {},
+					opts: {limit: 1e4},
 					setup: async (haystack, opts) => {
+						const tokenizer = orama.components.tokenizer.createTokenizer();
+						const tokenize = tokenizer.tokenize;
+						tokenizer.tokenize = (s, ...args) => tokenize(s.replace(/[_-]/g, ' '), ...args);
+
 						const db = await orama.create({
-							schema: {
-								s: "string",
-							},
-							/*
-							components: {
-								tokenizer: {
-								//	enableStopWords: false,
-								//	tokenizerFn: text => text.split(/[^\w]|_/g),
-								},
-							}
-							*/
+							schema: {s: 'string'},
+							components: {tokenizer},
+							sort: {enabled: false},
 						});
 
 						let docs = [];
@@ -1171,15 +1198,32 @@
 
 						await orama.insertMultiple(db, docs);
 
+						const count = docs.length;
+						const searchTerm = (term, limit) => orama.search(db, {
+							term,
+							limit,
+							tolerance: 0,
+							includeVectors: true, // avoid copying documents to strip absent vectors
+						});
+
 						return {
-							search: needle => {
-								return orama.search(db, {
-									term: needle,
-									limit: 1e4,
-									// exact: true,
-									tolerance: 1,
-									threshold: 0.5,
-								}).then(r => r.hits);
+							search: async needle => {
+								const terms = tokenizer.tokenize(needle);
+								if (terms.length == 0)
+									return [];
+
+								// Orama 3.1.18 counts prefix expansions instead of distinct terms for AND.
+								// Intersect complete hit lists in first-term order before applying the cap.
+								const limit = terms.length == 1 ? opts.limit : count;
+								let {hits} = await searchTerm(terms[0], limit);
+
+								for (let i = 1; i < terms.length && hits.length > 0; i++) {
+									const next = await searchTerm(terms[i], count);
+									const ids = new Set(next.hits.map(m => m.id));
+									hits = hits.filter(m => ids.has(m.id));
+								}
+
+								return hits.length > opts.limit ? hits.slice(0, opts.limit) : hits;
 							},
 							toStr: m => `<i>${+m.score.toFixed(2)}</i> ${m.document.s}`,
 						};
@@ -1240,9 +1284,7 @@
 					repo: 'https://github.com/itemsapi/itemsjs',
 					opts: {},
 					setup: (haystack, opts) => {
-						haystack = haystack.map((s, i) => ({_id: i, s}));
-
-						let index = itemsjs(haystack, {
+						let index = itemsjs(haystack.map(s => ({s})), {
 							searchableFields: ['s'],
 						});
 
@@ -1269,6 +1311,9 @@
 						const fzf = new Fzf.Fzf(haystack, {
 							casing: 'case-insensitive',
 							normalize: false,
+							match: Fzf.extendedMatch,
+							fuzzy: false,
+							tiebreakers: [Fzf.byStartAsc, Fzf.byLengthAsc],
 						});
 
 						let toStr;
@@ -1313,7 +1358,7 @@
 					setup: (haystack, opts) => {
 						return {
 							search: needle => {
-								return fuzzy.filter(needle, haystack, { pre: '<mark>', post: '</mark>' });
+								return fuzzy.filter(needle, haystack, BENCH ? undefined : {pre: '<mark>', post: '</mark>'});
 							},
 							toStr: m => m.string,
 						};
@@ -1346,18 +1391,16 @@
 					script: './lib/fuzzy-tools.iife.js',
 					fulltext: false,
 					repo: 'https://github.com/axules/fuzzy-tools',
-					opts: {},
+					opts: {
+						withScore: true,
+						withWrapper: BENCH ? null : '<mark>{?}</mark>',
+						itemWrapper: (item, result) => ({score: result.score, wrapped: result.wrapped || item}),
+					},
 					setup: (haystack, opts) => {
 						return {
 							search: needle => {
-								const search = needle.trim().split(/[\s\t\r\n]/);
-								const result = FuzzyTools.matchList(search, haystack, {
-									withWrapper: '<mark>{?}</mark>',
-									itemWrapper: (item, result) => result.wrapped,
-									withScore: true,
-								});
-
-								return Object.values(result.matches).sort((a, b) => a.score - b.score);
+								const terms = needle.match(/\S+/g);
+								return terms == null ? [] : FuzzyTools.filter(terms, haystack, opts).sort((a, b) => a.score - b.score);
 							},
 							toStr: m => `<i>${+m.score.toFixed(2)}</i> ` + m.wrapped,
 						};
@@ -1445,7 +1488,6 @@
 					toStr: null,
 				},
 			//	TODO:
-			//	https://github.com/wouterrutgers/fuzzy-search (186)
 			//	https://github.com/gjuchault/fuzzyjs (177)
 			//	https://github.com/nol13/fuzzball.js
 			];
@@ -1521,13 +1563,13 @@
 
 				let listsEl = document.getElementById('lists');
 
-				function setHaystack(_haystack) {
+				async function setHaystack(_haystack) {
 					haystack = _haystack;
 
-					getLibNames().forEach(name => {
+					await Promise.all(getLibNames().map(name => {
 						let lib = libs.find(lib => lib.name == name);
-						setup(lib, haystack);
-					});
+						return setup(lib, haystack);
+					}));
 
 					document.getElementById('search').dispatchEvent(new Event('input', {bubbles: true, cancelable: true}));
 				}
@@ -1630,9 +1672,8 @@
 						let setupRet = await setup(l, haystack);
 						console.timeEnd('setup ' + name);
 
-						setTimeout(() => {
-							run(search);
-						}, 0);
+						if (!BENCH)
+							setTimeout(() => run(search), 0);
 
 						document.getElementById("search").addEventListener('input', e => {
 							let needle = e.target.value
@@ -1643,13 +1684,13 @@
 
 						if (BENCH) {
 							async function typeAndDel(str) {
-								for (let i = 0; i < str.length; i++) {
-									run(str.slice(0, i+1), false);
+								for (let i = 1; i <= str.length; i++) {
+									await run(str.slice(0, i), false);
 									await delay(20);
 								}
 
-								for (let i = str.length - 1; i >= -1; i--) {
-									run(str.slice(0, i+1), false);
+								for (let i = str.length - 1; i >= 0; i--) {
+									await run(str.slice(0, i), false);
 									await delay(20);
 								}
 							}

@@ -454,6 +454,8 @@ What constitutes a good top match in a "typeahead / auto-suggest" case can be a 
 Some solutions optimize for the latter, some for the former.
 It's common to find knobs that skew the results in either direction, but these are often by-feel and imperfect, being little more than a proxy to producing a single, composite match "score".
 
+**Note:** The examples below describe older library versions and settings. The live demo now uses Fuse.js token search and checks each term separately with `match-sorter`.
+
 **UPDATE (2024):** The critique below regarding bizzare matches is only true for the *default* config of Fuse.js.
 Counterintuitively, [setting `ignoreFieldNorm: true`](https://github.com/krisk/Fuse/issues/753#issuecomment-1871416557) improved the results considerably, but ordering of the high quality matches remains ungreat.
 
@@ -534,7 +536,9 @@ Still, something is better than a hand-wavy YMMV/do-it-yourself dismissal and ce
 - Results output is suppressed in `bench` mode to avoid benchmarking the DOM.
 - Measurements are taken in the Performance secrion of Chrome's DevTools by recording several reloads of the bench page, with forced garbage collection in between. The middle/typical run is used to collect numbers.
 - The search corpus is 162,000 words and phrases, loaded from a 4MB [testdata.json](https://github.com/leeoniya/uFuzzy/blob/main/demos/testdata.json).
-- The benchmark types and then deletes, character-by-character (every 20ms) the following search terms, triggering a search for each keypress: `test`, `chest`, `super ma`, `mania`, `puzz`, `prom rem stor`, `twil`.
+- The benchmark types and deletes these queries one character at a time: `test`, `chest`, `super ma`, `mania`, `puzz`, `prom rem stor`, `twil`.
+- The current demo waits 20 ms after each search or clear. It performs 79 searches and seven clears.
+- The 2023 results below include 86 searches because the old demo repeated each complete query before deletion.
 
 To evaluate the results for each library, or to compare several, simply visit the same page with more `libs` and without `bench`: https://leeoniya.github.io/uFuzzy/demos/compare.html?libs=uFuzzy,fuzzysort,QuickScore,Fuse&search=super%20ma.
 

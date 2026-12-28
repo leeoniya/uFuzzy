@@ -212,7 +212,8 @@
             var lastTermIndex = lastTerm.charCodeAt(i$1) + lastTermOffset;
 
             if(lastTermIndex < 1 || (lastTermOffset === undefined && i$1 === lastTermLength) || node$1[lastTermIndex] === undefined) {
-              break;
+              // Demo patch: keep earlier exact hits, not descendants of a partial prefix.
+              return results;
             }
 
             node$1 = node$1[lastTermIndex];
