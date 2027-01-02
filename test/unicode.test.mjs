@@ -112,4 +112,5 @@ test('latinize preserves case across extended European diacritics (#48, #76, 9bc
 	assert.equal(uFuzzy.latinize('Ångström Øresund İstanbul ı'), 'Angstrom Oresund Istanbul i');
 	assert.equal(uFuzzy.latinize('Țară Ştiință ĂŰ'), 'Tara Stiinta AU');
 	assert.equal(uFuzzy.latinize('ĢĶĻŅ čćđ Ǎǐǒǔ ő ŴŸŷ Ŕř'), 'GKLN ccd Aiou o WYy Rr');
+	assert.equal(uFuzzy.latinize('KLAIPĖDA Klaipėda'), 'KLAIPEDA Klaipeda');
 });
